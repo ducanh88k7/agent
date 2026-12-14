@@ -5,16 +5,16 @@ hay thêm nhà cung cấp khác chỉ cần viết thêm một adapter, không s
 """
 from __future__ import annotations
 
-import imp
+import collections
 import json
+import logging
+import os
 import re
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
-import logging
-import collections, os, threading
-
 
 from ..retry import retry_call
 
@@ -52,9 +52,15 @@ class Usage:
     calls: int = 0
 
     def add(self, other: "Usage") -> None:
+        had_calls = self.calls > 0
+        both_already_charged = getattr(self, "_charged_budget", False) and getattr(other, "_charged_budget", False)
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
         self.calls += other.calls
+        # complete_json gom nhiều response; giữ dấu provenance để Budget không đếm lại
+        # các lời gọi đã được TracedLLM ghi nhận riêng lẻ.
+        if other.calls:
+            self._charged_budget = both_already_charged if had_calls else getattr(other, "_charged_budget", False)
 
     @property
     def total(self) -> int:

@@ -125,15 +125,16 @@ def make_date_tool() -> Tool:
 
 
 # ------------------------------------------------------------------ get_student_record (dữ liệu cá nhân + guardrail)
-def make_student_tool(students_path: str) -> Tool:
+def make_student_tool(repo) -> Tool:
+    """Tool tra hồ sơ sinh viên. `repo` là StudentRepository (JSON/PG/...), được chọn theo STUDENT_SOURCE."""
     def run(args, ctx: ToolContext):
         # Guardrail: mã sinh viên lấy từ phiên đăng nhập (ctx.user_id), model không có tham số nào để chọn người khác.
         if not ctx.user_id:
             return ToolResult(False, "Người dùng chưa đăng nhập nên không thể tra hồ sơ cá nhân.")
-        data = json.loads(Path(students_path).read_text("utf-8"))
-        rec = data.get(ctx.user_id)
+        rec = repo.get(ctx.user_id)
         if rec is None:
             return ToolResult(False, f"Không có hồ sơ cho tài khoản {ctx.user_id}.")
+        rec = dict(rec)  # sao chép nông để không làm hỏng cache/bản ghi nội bộ của repository
         fields = args.get("fields")
         if fields:
             rec = {k: v for k, v in rec.items() if k in fields}
@@ -144,6 +145,7 @@ def make_student_tool(students_path: str) -> Tool:
                 {"type": "object", "properties": {"fields": {"type": "array", "items": {"type": "string"},
                  "description": "Chỉ lấy các trường này (tùy chọn): major, gpa_semester, conduct_score, discipline, failed_courses, credits_registered, current_semester, leave_history, total_leave_semesters"}}},
                 run, tags=("data",))
+
 
 
 # ------------------------------------------------------------------ submit_leave_request (tool GHI, cần xác nhận)
@@ -162,7 +164,10 @@ def make_leave_request_tool(trace_dir: str) -> Tool:
 
 
 def build_registry(settings, pipeline) -> ToolRegistry:
-    reg = ToolRegistry([make_search_tool(pipeline), make_calculator(), make_date_tool(), make_student_tool(settings.students_path)])
+    from ..students import make_student_repo
+
+    # STUDENT_SOURCE quyết định repository (json/postgres/...); tool chỉ phụ thuộc interface get(student_id).
+    reg = ToolRegistry([make_search_tool(pipeline), make_calculator(), make_date_tool(), make_student_tool(make_student_repo(settings))])
     if settings.enable_write_tools:
         reg.register(make_leave_request_tool(settings.trace_dir))
     return reg

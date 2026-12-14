@@ -1,4 +1,4 @@
-"""CLI: python -m agentic_rag.cli {ingest|ask|chat|eval-retrieval|eval-e2e|serve|trace}"""
+"""CLI: python -m agentic_rag.cli {ingest|ask|chat|eval-retrieval|eval-e2e|eval-rag|serve|trace}"""
 from __future__ import annotations
 
 import argparse
@@ -41,16 +41,34 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("-v", "--verbose", action="store_true", help="In trace từng bước")
     p = sub.add_parser("eval-retrieval"); p.add_argument("--file", default="data/eval/retrieval.jsonl")
     p = sub.add_parser("eval-e2e"); p.add_argument("--file", default="data/eval/e2e.jsonl"); p.add_argument("-v", "--verbose", action="store_true")
+    p = sub.add_parser("eval-rag", help="Đánh giá RAG: Context Precision/Recall, Faithfulness, Answer Relevancy")
+    p.add_argument("--file", default="data/eval/rag_eval.jsonl"); p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--tags", default=None, help="Chỉ chạy các câu có tag này (cách nhau bằng dấu phẩy), vd rag,plan")
+    p.add_argument("--judge-model", default=None, help="Model làm giám khảo (mặc định MAIN_MODEL)")
+    p.add_argument("--langfuse", action="store_true", help="Gắn điểm lên trace tương ứng trên Langfuse (mục Scores)")
+    p.add_argument("--html", action="store_true", help="Tạo báo cáo HTML trực quan cạnh file JSON")
+    p.add_argument("--open", action="store_true", help="Mở báo cáo HTML bằng trình duyệt (kéo theo --html)")
+    p.add_argument("--baseline", default=None, help="File JSON của lần chạy trước để so sánh trước/sau trong báo cáo HTML")
     p = sub.add_parser("load-students", help="Nạp students.json vào PostgreSQL"); p.add_argument("--file", default=None)
     p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=8000)
-    p = sub.add_parser("trace", help="Xem lại một trace đã lưu"); p.add_argument("trace_id")
+    p = sub.add_parser("trace", help="Xem lại một trace đã lưu (dạng luồng dễ đọc; --raw để xem JSON thô)"); p.add_argument("trace_id")
+    p.add_argument("--raw", action="store_true", help="In từng dòng JSON như trước")
     a = ap.parse_args(argv)
     settings = Settings.from_env()
 
     if a.cmd == "trace":
-        path = Path(settings.trace_dir) / f"{a.trace_id}.jsonl"
-        for line in path.read_text("utf-8").splitlines():
-            print(line)
+        from .trace_view import resolve_trace_file
+        try:
+            path = resolve_trace_file(settings.trace_dir, a.trace_id)
+        except FileNotFoundError as e:
+            print(e)
+            return 1
+        if a.raw:
+            for line in path.read_text("utf-8").splitlines():
+                print(line)
+        else:
+            from .trace_view import load_events, render
+            print(render(load_events(path), path.stem))
         return 0
     if a.cmd == "load-students":
         from .students import load_students_to_pg
@@ -88,6 +106,21 @@ def main(argv: list[str] | None = None) -> int:
         for row in r["rows"]:
             print(("OK  " if row["ok"] else "FAIL"), row["route"], row["tools"], row["checks"], row["q"])
         print(f"\npass={r['pass_rate']:.2f}  avg LLM calls={r['avg_llm_calls']:.1f}  avg tokens={r['avg_tokens']:.0f}")
+        return 0
+
+    if a.cmd == "eval-rag":
+        from .rag_eval import format_report, run_rag_eval, save_report
+        r = run_rag_eval(app, a.file, judge_model=a.judge_model, limit=a.limit, push_langfuse=a.langfuse,
+                         tags=a.tags.split(",") if a.tags else None)
+        print("\n" + format_report(r))
+        saved = save_report(r)
+        print("Đã lưu báo cáo:", saved)
+        if a.html or a.open or a.baseline:
+            import json as _json
+            from pathlib import Path as _Path
+            from .eval_report import write_html
+            base = _json.loads(_Path(a.baseline).read_text(encoding="utf-8")) if a.baseline else None
+            print("Báo cáo HTML:", write_html(r, saved.with_suffix(".html"), base, open_browser=a.open))
         return 0
 
     confirm = _confirm if settings.enable_write_tools else None

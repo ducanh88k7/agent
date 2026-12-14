@@ -16,7 +16,13 @@ Câu hỏi ─► Guardrail ─► ROUTER ─┬─ direct ──► trả lời
                   kiểm tra trích dẫn (miễn phí) ─► CRITIC (route agent/plan) ─► sửa tối đa 1 lần ─► Câu trả lời + nguồn
 ```
 
-## 1. Chạy thử trong 2 phút (không cần API key)
+## 1. Yêu cầu & tương thích Python
+
+- Python tối thiểu: **3.10** (`requires-python = ">=3.10"`). CI kiểm thử **3.10** và **3.12**; các phiên bản khác từ 3.10 trở lên chưa nằm trong matrix CI hiện tại.
+- Docker dùng `python:3.10-slim`, một trong các phiên bản CI đang kiểm thử.
+- Cài đặt dependency/dev: `python -m pip install -e ".[dev,api]"`; thêm `[gemini]`, `[anthropic]`, `[pg]` hoặc `[observability]` nếu cần provider, PostgreSQL hoặc Langfuse. `requirements.txt` là bộ cài tiện lợi cho môi trường demo của repo.
+
+## 2. Chạy thử trong 2 phút (không cần API key)
 
 ```bash
 pip install -r requirements.txt
@@ -24,13 +30,13 @@ export PYTHONPATH=src                      # Windows PowerShell: $env:PYTHONPATH
 
 python examples/offline_demo.py --scenario agent   # xem trace một lượt agent: gọi tool song song, tính ngày, critic
 python examples/offline_demo.py --scenario plan    # xem plan-and-execute: 4 bước có phụ thuộc, tổng hợp
-pytest -q                                          # 48 test (+ 2 test pgvector nếu đặt PG_TEST_DSN)
+python -m pytest -q                                # PostgreSQL integration chạy khi đặt PG_TEST_DSN
 ```
 
 Demo offline dùng **LLM giả có kịch bản**; retrieval, tool, router, planner, critic, guardrail là code thật.
 Mục đích là để bạn nhìn thấy *luồng*, không phải đánh giá chất lượng LLM.
 
-## 2. Chạy với LLM thật (Gemini free tier hoặc Claude)
+## 3. Chạy với LLM thật (Gemini free tier hoặc Claude)
 
 ```bash
 cp .env.example .env        # điền GEMINI_API_KEY (hoặc ANTHROPIC_API_KEY + LLM_PROVIDER=anthropic)
@@ -53,7 +59,7 @@ Cho dữ liệu thật hãy dùng `EMBEDDING_PROVIDER=gemini` (hoặc `sentence-
 PostgreSQL: `docker compose up -d`, đặt `VECTOR_STORE=pgvector`, `pip install "psycopg[binary]" pgvector`, ingest lại.
 `EMBEDDING_DIM` phải ≤ 2000 thì HNSW mới index được (mặc định 768).
 
-## 3. Nên đọc code theo thứ tự nào
+## 4. Nên đọc code theo thứ tự nào
 
 | # | File | Học được gì |
 |---|---|---|
@@ -67,7 +73,7 @@ PostgreSQL: `docker compose up -d`, đặt `VECTOR_STORE=pgvector`, `pip install
 | 8 | `agent/orchestrator.py` | Ghép tất cả lại trong một lượt hỏi |
 | 9 | `agent/prompts.py` | Toàn bộ prompt ở một chỗ |
 
-## 4. Những gì mình đã thêm ngoài yêu cầu (và vì sao)
+## 5. Những gì mình đã thêm ngoài yêu cầu (và vì sao)
 
 - **Ngân sách chạy** (`guardrails.Budget`): giới hạn số lần gọi LLM/tool/token/thời gian. Agent không có nó có thể lặp đốt tiền.
 - **Phát hiện vòng lặp**: gọi lại cùng tool + cùng tham số lần thứ 3 bị chặn; sau đó ép agent kết luận.
@@ -82,17 +88,62 @@ PostgreSQL: `docker compose up -d`, đặt `VECTOR_STORE=pgvector`, `pip install
 - **Dấu vân tay index**: phát hiện lệch embedder/số chiều (lỗi dimension mismatch kinh điển).
 - **Router/critic dùng model rẻ** (`FAST_MODEL`), planner/agent dùng model chính (`MAIN_MODEL`).
 
-## 5. Cấu hình hay chỉnh (`.env`)
+## 6. Cấu hình hay chỉnh (`.env`)
+
+### Python / chạy local
+
+| Biến / yêu cầu | Ý nghĩa |
+|---|---|
+| Python 3.10+ | Runtime được hỗ trợ; CI kiểm thử 3.10 và 3.12 |
+| `pip install -r requirements.txt` | Cài dependency tối thiểu/dev theo repo hiện tại |
+
+### Database / nguồn dữ liệu sinh viên
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `STUDENT_SOURCE` | `json` | `json` đọc `data/students.json`; `postgres` đọc bảng `students`/`leave_history` qua `StudentRepository` |
+| `STUDENTS_PATH` | `data/students.json` | Đường dẫn JSON khi `STUDENT_SOURCE=json` |
+| `DATABASE_URL` | `postgresql://postgres:postgres@localhost:5432/agentic_rag` | DSN PostgreSQL chung |
+| `STUDENTS_DATABASE_URL` | rỗng | DSN ưu tiên cho dữ liệu sinh viên; nên dùng tài khoản read-only |
+
+Luồng dữ liệu sinh viên: `Settings.STUDENT_SOURCE` -> `students.make_student_repo()` -> `tools.build_registry()` -> tool `get_student_record` -> repository (`JsonStudentRepo` hoặc `PgStudentRepo`) -> nguồn dữ liệu.
+
+### Streaming Budget
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `MAX_LLM_CALLS` | `30` | Trần số lần gọi LLM trong một lượt hỏi |
+| `MAX_TOOL_CALLS` | `16` | Trần số lần gọi tool trong một lượt hỏi |
+| `MAX_TOTAL_TOKENS` | `80000` | Trần tổng token (input + output) trong một lượt hỏi |
+| `TIMEOUT_S` | `120` | Trần thời gian xử lý một lượt hỏi |
+
+Hành vi budget:
+- Budget được tạo từ settings ở đầu mỗi lượt hỏi và truyền qua `TracedLLM` + `ToolContext`.
+- Non-streaming: ghi usage thực tế từ `resp.usage`; nếu provider không trả token usage, ước lượng từ độ dài prompt/response và đánh dấu `usage_estimated=true`.
+- Streaming: usage không có sẵn ở mọi provider; số token được **ước lượng** (`estimated=True`) từ nội dung đã nhận và cộng vào budget khi stream kết thúc hoặc gặp lỗi/hủy.
+- Số lần gọi tính cả retry mà adapter báo lại; usage gom từ JSON repair không được tính trùng.
+- `TIMEOUT_S` được kiểm tra trước mỗi lời gọi và giữa các chunk của stream. Python đồng bộ không thể ngắt một lời gọi provider bị treo khi provider chưa trả về/chưa phát chunk; cấu hình timeout mạng của provider cũng cần đặt phù hợp.
+
+### Trace / Privacy
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `TRACE_CONTENT` | `0` | Tắt mặc định. Khi `1`, mới cho phép ghi/gửi nội dung trace (vẫn redact dữ liệu nhạy cảm) |
+| `TRACE_LLM_IO` | `0` | Khi `1` và `TRACE_CONTENT=1`, mới ghi prompt/response LLM. Mặc định tắt |
+| `LANGFUSE_*` | rỗng | Chỉ bật gửi trace lên Langfuse khi cấu hình hợp lệ; payload được sanitize/redact |
+
+Mặc định privacy-safe: trace JSONL và span Langfuse chỉ giữ metadata vận hành, không giữ prompt/câu hỏi/câu trả lời/tham số hay kết quả tool. Định danh user/session gửi Langfuse ở dạng mã giả ổn định. `TRACE_CONTENT=1` bật ghi nội dung sau khi redact các mẫu như student ID, email, số điện thoại, bearer/API token và trường password/secret; `TRACE_LLM_IO=1` riêng để bật prompt/response LLM khi `TRACE_CONTENT=1`. Tắt cả hai theo mặc định. Không đưa secret từ `.env` vào trace/log/docs.
+
+### Cấu hình khác
 
 | Biến | Ý nghĩa |
 |---|---|
 | `CRITIC_MODE` | `auto` (chỉ route agent/plan), `always`, `off` |
 | `PARALLEL_STEPS` | chạy song song các bước plan độc lập (mặc định tắt vì rate limit free tier) |
-| `MAX_LLM_CALLS`, `MAX_TOOL_CALLS`, `MAX_TOTAL_TOKENS`, `TIMEOUT_S` | ngân sách một lượt hỏi |
 | `K_FINAL`, `RERANK_THRESHOLD`, `CHILD_MAX_CHARS` | tinh chỉnh retrieval (chỉnh bằng golden set, mỗi lần một biến) |
-| `TODAY` | ép ngày hiện tại để demo/test hạn chót |
+| `TODAY` | ép ngày hiện tại cho demo/test hạn chót |
 
-## 6. Thêm một công cụ mới (ví dụ)
+## 7. Thêm một công cụ mới (ví dụ)
 
 ```python
 # tools/builtin.py
@@ -105,11 +156,10 @@ def make_gpa_tool() -> Tool:
 ```
 Mô tả tool chính là "prompt" của tool: agent chọn tool dựa vào nó. Thêm một test trong `tests/test_tools.py`.
 
-## 7. Đã kiểm tra gì, chưa kiểm tra gì (đọc kỹ)
+## 8. Đã kiểm tra gì, chưa kiểm tra gì (đọc kỹ)
 
-**Đã chạy và đạt:** 48 test (retrieval, chunking, tool, vòng lặp ReAct, router, planner/replan, critic/sửa trích dẫn,
-xử lý lỗi LLM, API contract, chuyển đổi message/schema của adapter Gemini và Claude); 2 test `PgVectorStore` trên
-PostgreSQL 16 + pgvector 0.6.0 thật; hai kịch bản demo offline chạy trọn vẹn.
+**Kiểm thử:** chạy `python -m pytest -q`; kết quả của lần xác minh M0 gần nhất được ghi trong
+[`docs/implementation/m0-foundation-stabilization.md`](docs/implementation/m0-foundation-stabilization.md). PostgreSQL tests cần một database thử nghiệm riêng qua `PG_TEST_DSN`.
 
 **CHƯA kiểm tra:**
 - **Gọi API thật của Gemini/Claude** (môi trường dựng project không có key/mạng tới API). Adapter đã được kiểm tra phần chuyển đổi
@@ -120,10 +170,10 @@ PostgreSQL 16 + pgvector 0.6.0 thật; hai kịch bản demo offline chạy tr�
 - Chỉ số Recall/MRR = 1.00 trên `data/eval/retrieval.jsonl` **không chứng minh chất lượng thực tế**: bộ 12 câu này do mình viết cùng với
   corpus nhỏ. Hãy tự tạo golden set 30-100 câu từ tài liệu của bạn.
 
-**Giới hạn đã biết (bản học tập):** chỉ ingest `.md/.txt` (PDF: dùng Docling/Unstructured rồi xuất markdown); session lưu trong RAM;
-`user_id` ở API lấy từ header (bản thật phải từ JWT/session); chưa streaming; chưa có tóm tắt lịch sử dài; phát hiện injection chỉ là heuristic.
+**Giới hạn đã biết (bản học tập):** chỉ ingest `.md/.txt` (PDF: dùng Docling/Unstructured rồi xuất markdown); session mặc định lưu trong RAM;
+`user_id` ở API lấy từ header (bản triển khai thật cần xác thực danh tính); phát hiện injection chỉ là heuristic. `TIMEOUT_S` phát hiện quá hạn ở ranh giới lời gọi/chunk nhưng không thể ngắt một lời gọi đồng bộ đang chờ provider phản hồi.
 
-## 8. Lộ trình gợi ý
+## 9. Lộ trình gợi ý
 
 1. Chạy `eval-retrieval`, thay corpus mẫu bằng tài liệu của bạn, viết golden set riêng.
 2. Chạy với Gemini, đọc trace, chỉnh `prompts.py` theo lỗi thấy được.
@@ -131,7 +181,7 @@ PostgreSQL 16 + pgvector 0.6.0 thật; hai kịch bản demo offline chạy tr�
 4. Thêm LLM-as-judge vào `eval-e2e`, theo dõi chi phí/độ trễ mỗi route.
 5. Nâng cấp multi-agent hoặc chuyển sang framework: xem `docs/UPGRADE_PATH.md`.
 
-## 9. Dữ liệu sinh viên trong PostgreSQL
+## 10. Dữ liệu sinh viên trong PostgreSQL
 
 Mặc định `get_student_record` đọc `data/students.json`. Để đọc từ PostgreSQL:
 

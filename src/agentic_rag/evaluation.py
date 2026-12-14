@@ -9,7 +9,20 @@ from .text import fold_accents
 
 
 def load_jsonl(path: str | Path) -> list[dict]:
-    return [json.loads(l) for l in Path(path).read_text("utf-8").splitlines() if l.strip()]
+    """Đọc file JSONL, chịu được cả file bị định dạng lại thành JSON nhiều dòng (IDE hay tự làm vậy) và dòng chú thích bắt đầu bằng '#'."""
+    text = Path(path).read_text("utf-8")
+    decoder, i, out = json.JSONDecoder(), 0, []
+    while True:
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i >= len(text):
+            return out
+        if text[i] == "#":
+            j = text.find("\n", i)
+            i = len(text) if j < 0 else j + 1
+            continue
+        obj, i = decoder.raw_decode(text, i)
+        out.append(obj)
 
 
 def eval_retrieval(pipeline, path: str | Path, k: int | None = None) -> dict:

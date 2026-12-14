@@ -1,117 +1,217 @@
 <!DOCTYPE html>
 <html lang="vi">
-
 <head>
-  <meta charset="UTF-8" />
-  <title>Agentic RAG Demo (SSE)</title>
-  <style>
-    body {
-      font-family: Arial, sans-serif;
-      margin: 2rem;
-    }
-
-    #log {
-      background: #f9f9f9;
-      border: 1px solid #ccc;
-      padding: 1rem;
-      height: 300px;
-      overflow: auto;
-      white-space: pre-wrap;
-    }
-
-    button {
-      margin-top: 0.5rem;
-    }
-  </style>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agentic RAG — Bảng thử nghiệm</title>
+<style>
+:root{--bg:#f4f6f8;--card:#fff;--fg:#1c2330;--muted:#667085;--line:#e1e5ea;--accent:#2563eb;--good:#12b76a;--mid:#f79009;--bad:#f04438;--user:#e8f0fe}
+@media (prefers-color-scheme:dark){:root{--bg:#0f131a;--card:#171c26;--fg:#e6e9ef;--muted:#98a2b3;--line:#2a3140;--accent:#6ea0ff;--user:#1d2a44}}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;font:14px/1.55 system-ui,"Segoe UI",Arial,sans-serif;background:var(--bg);color:var(--fg)}
+.app{display:grid;grid-template-columns:minmax(0,1fr) 380px;height:100%}
+@media(max-width:900px){.app{grid-template-columns:1fr;height:auto}}
+.chat{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+header{padding:12px 18px;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center;background:var(--card)}
+header h1{font-size:16px;margin:0;flex:1}.pill{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:2px 10px}
+#msgs{flex:1;overflow:auto;padding:16px 18px;min-height:240px}
+.msg{max-width:860px;margin:0 0 14px}.bubble{border:1px solid var(--line);border-radius:12px;padding:10px 14px;background:var(--card);white-space:pre-wrap;word-wrap:break-word}
+.msg.user .bubble{background:var(--user);margin-left:auto;max-width:80%;border-color:transparent}
+.who{font-size:11px;color:var(--muted);margin:0 0 3px 4px}
+.timeline{font-size:12px;color:var(--muted);margin:0 0 6px 4px}.timeline div{padding:1px 0}.timeline .t{display:inline-block;min-width:44px;font-variant-numeric:tabular-nums;color:var(--accent)}
+.meta{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0 2px}
+.badge{font-size:12px;border-radius:99px;padding:1px 9px;background:var(--line);color:var(--fg)}
+.b-rag{background:#dbeafe;color:#1e40af}.b-plan{background:#ede9fe;color:#5b21b6}.b-agent{background:#fce7f3;color:#9d174d}.b-direct{background:#e0f2fe;color:#075985}.b-cache{background:#dcfce7;color:#166534}.b-clarify{background:#fef3c7;color:#92400e}
+.warn{background:#fee2e2;color:#991b1b}
+sup.cite{color:var(--accent);font-weight:600;cursor:help;padding:0 1px}
+details.src{margin:8px 0 0 2px;font-size:12px;color:var(--muted)}details.src summary{cursor:pointer}details.src li{margin:2px 0}
+.pending{margin:10px 0 0;border:1px solid var(--mid);border-radius:10px;padding:10px 12px;background:color-mix(in srgb,var(--mid) 10%,var(--card))}
+.pending pre{margin:6px 0;font:12px/1.4 ui-monospace,Consolas,monospace;white-space:pre-wrap}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:8px;padding:6px 12px;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}button:disabled{opacity:.5;cursor:not-allowed}
+.composer{border-top:1px solid var(--line);padding:10px 14px;background:var(--card)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}.chips button{font-size:12px;padding:3px 10px;border-radius:99px}
+.row{display:flex;gap:8px}textarea{flex:1;resize:vertical;min-height:44px;max-height:160px;font:inherit;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--bg);color:var(--fg)}
+.side{overflow:auto;padding:14px 16px;background:var(--bg)}.side h2{font-size:13px;margin:14px 0 6px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+label.f{display:block;font-size:12px;color:var(--muted);margin:6px 0 2px}input[type=text],input[type=password]{width:100%;font:inherit;border:1px solid var(--line);border-radius:6px;padding:5px 8px;background:var(--bg);color:var(--fg)}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:4px 5px;border-bottom:1px solid var(--line);text-align:left}th{color:var(--muted);font-weight:500}td.n{font-variant-numeric:tabular-nums;text-align:right}
+.bar{height:6px;border-radius:3px;background:var(--accent);min-width:2px}.totals{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px;flex-wrap:wrap}.totals b{color:var(--fg)}
+.err{color:var(--bad)}.hint{font-size:12px;color:var(--muted)}a{color:var(--accent)}
+</style>
 </head>
-
 <body>
-  <h1>Agentic RAG Chat (SSE)</h1>
-  <textarea id="msg" rows="3" cols="60" placeholder="Nhập câu hỏi…"></textarea><br />
-  <button id="send">Gửi</button>
+<div class="app">
+  <section class="chat">
+    <header><h1>Agentic RAG — Bảng thử nghiệm</h1><span class="pill" id="sess">phiên mới</span><button id="newSess" title="Bắt đầu cuộc hội thoại mới (xoá ngữ cảnh)">Cuộc hội thoại mới</button></header>
+    <div id="msgs"></div>
+    <div class="composer">
+      <div class="chips" id="chips"></div>
+      <div class="row"><textarea id="msg" rows="2" placeholder="Nhập câu hỏi… (Enter để gửi, Shift+Enter xuống dòng)"></textarea><button class="primary" id="send">Gửi</button></div>
+    </div>
+  </section>
+  <aside class="side">
+    <h2>Cài đặt</h2>
+    <div class="card">
+      <label class="f" for="user">User ID (X-User-Id) — dùng SV001 để thử tra hồ sơ và xin bảo lưu</label><input type="text" id="user" />
+      <label class="f" for="apikey">API key (nếu server bật API_KEY)</label><input type="password" id="apikey" autocomplete="off" />
+      <label class="f" for="lfbase">Địa chỉ project Langfuse (để mở trace). Dạng https://cloud.langfuse.com/project/…</label><input type="text" id="lfbase" placeholder="dán URL trang Tracing của bạn, bỏ phần sau /traces" />
+    </div>
+    <h2>Số liệu các lượt hỏi</h2>
+    <div class="card"><table id="runs"><thead><tr><th>Câu hỏi</th><th>Route</th><th class="n">TTFT</th><th class="n">Tổng</th><th class="n">Gọi</th><th class="n">$</th></tr></thead><tbody></tbody></table>
+      <div class="totals" id="totals"></div></div>
+    <p class="hint">Thanh xanh = thời gian tổng của lượt hỏi (so với lượt lâu nhất). Lượt trả lời từ cache sẽ có thanh gần như bằng 0 và 0 lời gọi.</p>
+  </aside>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+const store = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+const PRESETS = [
+  ['Hạn nộp bảo lưu?', 'Hạn nộp đơn bảo lưu là khi nào?'],
+  ['So sánh học phí + học bổng (plan)', 'So sánh học phí 16 tín chỉ CNTT và ĐTVT + học bổng'],
+  ['Tính hạn nộp (agent)', 'Học kỳ bắt đầu ngày 1/9, hạn cuối nộp đơn bảo lưu là ngày nào?'],
+  ['Không có trong tài liệu', 'Học phí ngành Y đa khoa một tín chỉ là bao nhiêu?'],
+  ['Hồ sơ của tôi', 'Điểm trung bình tích lũy của tôi là bao nhiêu?'],
+  ['Xin bảo lưu (cần xác nhận)', 'Em muốn xin bảo lưu học kỳ HK2 2026-2027 vì lý do sức khỏe.'],
+  ['Xin chào', 'Xin chào'],
+];
+let sessionId = null, busy = false, runs = JSON.parse(store.get('runs', '[]'));
+$('#user').value = store.get('user', 'SV001'); $('#apikey').value = store.get('apikey', ''); $('#lfbase').value = store.get('lfbase', '');
+for (const id of ['user', 'apikey', 'lfbase']) $('#' + id).oninput = e => store.set(id, e.target.value);
+for (const [label, text] of PRESETS) { const b = el('button', '', label); b.onclick = () => send(text); $('#chips').append(b); }
+$('#newSess').onclick = () => { sessionId = null; $('#sess').textContent = 'phiên mới'; };
+$('#send').onclick = () => { const t = $('#msg').value.trim(); if (t) { $('#msg').value = ''; send(t); } };
+$('#msg').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#send').click(); } });
 
-  <h2>Kết quả</h2>
-  <div id="status" style="color:#666;margin:.5rem 0"></div>
-  <div id="log"></div>
+const headers = () => { const h = { 'Content-Type': 'application/json' }; const u = $('#user').value.trim(), k = $('#apikey').value.trim(); if (u) h['X-User-Id'] = u; if (k) h['X-Api-Key'] = k; return h; };
+const scroll = () => { const m = $('#msgs'); m.scrollTop = m.scrollHeight; };
+const fmtS = ms => ms == null ? '–' : (ms / 1000).toFixed(1) + 's';
+const fmtUsd = v => v == null ? '–' : v === 0 ? '0' : v < 0.0001 ? '<0.0001' : v.toFixed(4);
 
-  <script>
-    const logDiv = document.getElementById('log');
-    const sendBtn = document.getElementById('send');
-    const msgInp = document.getElementById('msg');
+function statusLabel(d) {
+  switch (d.stage) {
+    case 'routing': return 'Đang định tuyến câu hỏi…';
+    case 'routed': return `Route: ${d.route}${d.reason ? ' — ' + d.reason : ''}`;
+    case 'retrieving': return `Đang tìm tài liệu: ${d.query}`;
+    case 'retrieved': return `Tìm được ${d.passages_found} đoạn (điểm tốt nhất ${d.best_score != null ? Number(d.best_score).toFixed(2) : '–'})`;
+    case 'plan_steps': return 'Kế hoạch: ' + (d.steps || []).map(s => s.goal).join(' → ');
+    case 'cache': return `Trả lời từ bộ nhớ đệm (${d.kind})`;
+    case 'clarify': return 'Cần hỏi lại để làm rõ';
+    default: return d.message || d.stage || 'đang xử lý';
+  }
+}
+function renderCited(node, text, sources) {   // [S1] -> chú thích nhỏ, rê chuột để xem nguồn
+  node.replaceChildren();
+  const by = Object.fromEntries((sources || []).map(s => [s.id, s]));
+  for (const part of String(text).split(/(\[S\d+\])/)) {
+    const m = part.match(/^\[(S\d+)\]$/);
+    if (m) { const s = el('sup', 'cite', m[1]); if (by[m[1]]) s.title = `${by[m[1]].source || ''} › ${by[m[1]].section || ''}`; node.append(s); }
+    else node.append(document.createTextNode(part));
+  }
+}
+function addMsg(role) {
+  const m = el('div', 'msg ' + role); m.append(el('div', 'who', role === 'user' ? 'Bạn' : 'Hệ thống'));
+  $('#msgs').append(m); return m;
+}
+function badge(text, cls) { return el('span', 'badge ' + (cls || ''), text); }
 
-    // ---- SETTINGS -------------------------------------------------
-    const USER_ID = 'demo-user';            // <‑‑ thay đổi nếu cần
-    const API_KEY = '';                     // nếu bạn bật API_KEY trong .env, đặt ở đây (không có thì để rỗng)
-    // ----------------------------------------------------------------
+function finishRun(b, d, t0) {
+  const u = d.usage || {};
+  b.meta.replaceChildren();
+  b.meta.append(badge('route: ' + d.route, 'b-' + d.route));
+  if (d.route === 'cache') b.meta.append(badge('từ cache • 0 lời gọi LLM', 'b-cache'));
+  b.meta.append(badge('chữ đầu: ' + fmtS(d.ttft_ms)), badge('tổng: ' + fmtS(d.total_time_ms)));
+  if (u.llm_calls != null) b.meta.append(badge(`${u.llm_calls} lời gọi LLM • ${u.tool_calls ?? 0} tool`));
+  if (u.input_tokens != null) b.meta.append(badge(`token ${u.input_tokens}→${u.output_tokens}${u.usage_estimated ? ' (ước lượng)' : ''}`));
+  if (u.cost_usd != null) b.meta.append(badge('$' + fmtUsd(u.cost_usd)));
+  if (d.tokens_per_second) b.meta.append(badge(d.tokens_per_second + ' token/s'));
+  for (const w of d.warnings || []) b.meta.append(badge(w, 'warn'));
+  const lfid = d.langfuse_trace_id, base = $('#lfbase').value.trim().replace(/\/+$/, '').replace(/\/traces.*$/, '');
+  if (lfid && base) { const a = el('a', 'badge', 'Mở trace trên Langfuse ↗'); a.href = `${base}/traces/${lfid}`; a.target = '_blank'; a.rel = 'noopener'; b.meta.append(a); }
+  if (d.trace_id) {   // trace_id 12 ký tự = tên file runs/<id>.jsonl, dùng cho: python -m agentic_rag.cli trace <id>
+    const c = el('button', 'badge', 'trace_id: ' + d.trace_id); c.title = 'Bấm để sao chép — dùng cho: python -m agentic_rag.cli trace ' + d.trace_id;
+    c.onclick = () => navigator.clipboard && navigator.clipboard.writeText(d.trace_id); b.meta.append(c);
+  }
+  if (lfid) {         // id 32 ký tự của Langfuse (chính là id hiện ở tiêu đề trace); CLI trace cũng nhận được id này
+    const c = el('button', 'badge', 'id Langfuse'); c.title = lfid;
+    c.onclick = () => navigator.clipboard && navigator.clipboard.writeText(lfid); b.meta.append(c);
+  }
+  renderCited(b.text, d.answer || b.text.textContent, d.sources);
+  if ((d.sources || []).length) {
+    const det = el('details', 'src'); det.append(el('summary', '', `Nguồn (${d.sources.length})`)); const ul = el('ul');
+    for (const s of d.sources) ul.append(el('li', '', `[${s.id}] ${s.source} › ${s.section}${s.score != null ? ' (điểm ' + Number(s.score).toFixed(2) + ')' : ''}`));
+    det.append(ul); b.root.append(det);
+  }
+  for (const a of d.pending_actions || []) addPending(b, a);
+  runs.unshift({ q: b.question, route: d.route, ttft: d.ttft_ms, total: d.total_time_ms, calls: u.llm_calls, cost: u.cost_usd });
+  runs = runs.slice(0, 30); store.set('runs', JSON.stringify(runs)); drawRuns();
+}
+function addPending(b, a) {
+  const box = el('div', 'pending'); box.append(el('b', '', 'Cần bạn xác nhận trước khi thực hiện'));
+  box.append(el('div', 'hint', `Hành động: ${a.tool} • còn hiệu lực ~${Math.round((a.expires_in_s || 0) / 60)} phút`));
+  box.append(Object.assign(el('pre'), { textContent: JSON.stringify(a.args, null, 2) }));
+  const ok = el('button', 'primary', 'Xác nhận'), no = el('button', '', 'Từ chối'), out = el('div', 'hint');
+  const act = async approve => {
+    ok.disabled = no.disabled = true;
+    try {
+      const r = await fetch('/confirm', { method: 'POST', headers: headers(), body: JSON.stringify({ action_id: a.action_id, approve }) });
+      const j = await r.json().catch(() => ({}));
+      out.textContent = r.ok ? (j.status === 'executed' ? '✅ Đã thực hiện: ' + (j.result || '') : j.status === 'rejected' ? 'Đã từ chối, không thực hiện gì.' : '⚠️ ' + (j.result || j.status))
+        : `❌ ${r.status}: ${(j.error && j.error.message) || 'không xác nhận được'}`;
+    } catch (e) { out.textContent = '❌ ' + e.message; }
+  };
+  ok.onclick = () => act(true); no.onclick = () => act(false);
+  box.append(ok, document.createTextNode(' '), no, out); b.root.append(box);
+}
+function drawRuns() {
+  const tb = $('#runs tbody'); tb.replaceChildren(); const max = Math.max(1, ...runs.map(r => r.total || 0));
+  for (const r of runs) {
+    const tr = el('tr'); tr.append(el('td', '', (r.q || '').slice(0, 26)), el('td', '', r.route), el('td', 'n', fmtS(r.ttft)));
+    const td = el('td', 'n'); td.append(document.createTextNode(fmtS(r.total))); const bar = el('div', 'bar'); bar.style.width = Math.max(2, ((r.total || 0) / max) * 100) + '%'; td.append(bar); tr.append(td);
+    tr.append(el('td', 'n', r.calls ?? '–'), el('td', 'n', fmtUsd(r.cost))); tb.append(tr);
+  }
+  const n = runs.length, cost = runs.reduce((s, r) => s + (r.cost || 0), 0), calls = runs.reduce((s, r) => s + (r.calls || 0), 0);
+  const cacheHits = runs.filter(r => r.route === 'cache').length;
+  $('#totals').replaceChildren(); for (const [k, v] of [['Số lượt', n], ['Tổng lời gọi LLM', calls], ['Tổng chi phí ước tính', '$' + cost.toFixed(4)], ['Trúng cache', cacheHits]]) { const s = el('span'); s.append(document.createTextNode(k + ': '), el('b', '', v)); $('#totals').append(s); }
+}
+function setBusy(v) { busy = v; $('#send').disabled = v; for (const b of document.querySelectorAll('#chips button')) b.disabled = v; }
 
-    sendBtn.onclick = async () => {
-      const message = msgInp.value.trim();
-      if (!message) return;
-      logDiv.textContent = '';   // xoá log cũ
-
-      // POST JSON body
-      const resp = await fetch('/chat/stream', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-User-Id': USER_ID,
-          ...(API_KEY && { 'X-Api-Key': API_KEY })
-        },
-        body: JSON.stringify({ message, session_id: null })
-      });
-
-      if (!resp.ok) {
-        logDiv.textContent = `❌ Lỗi ${resp.status}: ${await resp.text()}`;
-        return;
+async function send(question) {
+  if (busy) return; setBusy(true);
+  addMsg('user').append(el('div', 'bubble', question));
+  const root = addMsg('assistant'), timeline = el('div', 'timeline'), text = el('div', 'bubble'), meta = el('div', 'meta');
+  root.append(timeline, text, meta); const b = { root, timeline, text, meta, question };
+  const t0 = performance.now(); const sec = () => ((performance.now() - t0) / 1000).toFixed(1) + 's';
+  const addStep = s => { const d = el('div'); d.append(el('span', 't', sec()), document.createTextNode(' ' + s)); timeline.append(d); scroll(); };
+  addStep('Đã gửi câu hỏi'); text.textContent = '';
+  try {
+    const resp = await fetch('/chat/stream', { method: 'POST', headers: headers(), body: JSON.stringify({ message: question, session_id: sessionId }) });
+    if (!resp.ok) {
+      let msg = ''; try { const j = await resp.json(); msg = (j.error && j.error.message) || ''; } catch {}
+      const ra = resp.headers && resp.headers.get && resp.headers.get('Retry-After');
+      text.className = 'bubble err';
+      text.textContent = resp.status === 429 ? `⏳ Bị giới hạn tốc độ (429). Thử lại sau ${ra || 'ít'} giây. ${msg}` : resp.status === 401 ? '🔑 Sai hoặc thiếu API key (401).' : `❌ Lỗi ${resp.status}: ${msg}`;
+      return;
+    }
+    const reader = resp.body.getReader(), dec = new TextDecoder('utf-8'); let buf = '', streamed = false;
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split('\n\n'); buf = parts.pop() || '';
+      for (const part of parts) {
+        let evt = 'message', data = '';
+        for (const line of part.split('\n')) { if (line.startsWith('event:')) evt = line.slice(6).trim(); else if (line.startsWith('data:')) data += line.slice(5).trim(); }
+        if (!data) continue; let d; try { d = JSON.parse(data); } catch { continue; }
+        if (evt === 'status') addStep(statusLabel(d));
+        else if (evt === 'token') { if (!streamed) { addStep('Bắt đầu nhận câu trả lời'); streamed = true; } text.textContent += d.chunk; scroll(); }
+        else if (evt === 'error') { text.className = 'bubble err'; text.textContent = '❌ ' + (d.message || JSON.stringify(d)); }
+        else if (evt === 'done') { addStep('Hoàn tất'); if (d.session_id) { sessionId = d.session_id; $('#sess').textContent = 'phiên ' + String(sessionId).slice(0, 8); } finishRun(b, d, t0); }
       }
-
-      // Read SSE stream manually
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        // SSE events are separated by "\n\n"
-        let parts = buffer.split('\n\n');
-        // Keep last (possibly incomplete) part in buffer
-        buffer = parts.pop() || '';
-        const statusDiv = document.getElementById('status');
-        const t0 = performance.now();
-        const label = d => ({
-          routing: 'Đang định tuyến câu hỏi...',
-          routed: `Route: ${d.route}${d.reason ? ' — ' + d.reason : ''}`,
-          retrieving: `Đang tìm tài liệu: ${d.query}`,
-          retrieved: `Tìm được ${d.passages_found} đoạn`,
-          plan_steps: 'Kế hoạch: ' + (d.steps || []).map(s => s.goal).join(' → '),
-        }[d.stage] || d.message || d.stage);
-
-        for (const part of parts) {
-          let evt = 'message', dataStr = '';
-          for (const line of part.split('\n')) {
-            if (line.startsWith('event:')) evt = line.slice(6).trim();
-            else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
-          }
-          if (!dataStr) continue;
-          const data = JSON.parse(dataStr);
-          const sec = ((performance.now() - t0) / 1000).toFixed(1);
-          if (evt === 'status') {
-            statusDiv.textContent = `[${sec}s] ` + label(data);
-          } else if (evt === 'token') {
-            logDiv.textContent += data.chunk;
-          } else if (evt === 'done') {
-            statusDiv.textContent = '';
-            logDiv.textContent = data.answer +
-              `\n\n⏱ route=${data.route} | chữ đầu tiên sau ${Math.round(data.ttft_ms)}ms | tổng ${Math.round(data.total_time_ms)}ms`;
-            if (data.sources?.length)
-              logDiv.textContent += '\n\nNguồn:\n' + data.sources.map(s => '- ' + (s.label || JSON.stringify(s))).join('\n');
-          }
-        }
-      }
-    };
-  </script>
+    }
+  } catch (e) { text.className = 'bubble err'; text.textContent = '❌ Không kết nối được máy chủ: ' + e.message; }
+  finally { setBusy(false); scroll(); }
+}
+drawRuns();
+</script>
 </body>
-
 </html>

@@ -3,12 +3,34 @@ Hỗ trợ cả lưu trữ trong bộ nhớ RAM (MemorySessionStore) và lưu tr
 from __future__ import annotations
 
 import json
+import os
 import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 
 from ..llm.base import Message
+
+_SUMMARY_KEY = "__summary__"  # lưu summary ngay trong cột turns (jsonb) để không phải đổi schema bảng chat_sessions
+
+
+def _chars_per_token() -> float:
+    try:
+        return max(1.0, float(os.getenv("CHARS_PER_TOKEN", "2.8")))
+    except ValueError:
+        return 2.8
+
+
+def encode_turns(session: "Session") -> str:
+    items = ([[_SUMMARY_KEY, session.summary]] if session.summary else []) + [list(t) for t in session.turns]
+    return json.dumps(items, ensure_ascii=False)
+
+
+def decode_turns(raw) -> tuple[list[tuple[str, str]], str]:
+    items = [tuple(t) for t in raw] if isinstance(raw, list) else []
+    if items and items[0][0] == _SUMMARY_KEY:
+        return items[1:], items[0][1]
+    return items, ""
 
 
 @dataclass
@@ -18,12 +40,28 @@ class Session:
     turns: list[tuple[str, str]] = field(default_factory=list)
     max_turns: int = 6
     on_update: Callable[[Session], None] | None = field(default=None, repr=False)
+    summary: str = ""  # tóm tắt các lượt cũ đã bị nén (xem agent/summarizer.py)
 
     def history(self) -> list[Message]:
         out: list[Message] = []
+        if self.summary:  # lượt cũ được nén thành một cặp tin nhắn đầu tiên để lịch sử vẫn xen kẽ user/assistant
+            out += [Message("user", f"(Tóm tắt các lượt trước trong cuộc hội thoại này) {self.summary}"),
+                    Message("assistant", "Mình đã nắm các thông tin ở các lượt trước.")]
         for q, a in self.turns[-self.max_turns:]:
             out += [Message("user", q), Message("assistant", a)]
         return out
+
+    def estimated_tokens(self) -> int:
+        """Ước lượng số token của history() theo số ký tự (đủ để quyết định có cần nén hay chưa)."""
+        chars = sum(len(m.content or "") for m in self.history())
+        return int(chars / _chars_per_token())
+
+    def apply_summary(self, summary: str, keep_recent: int = 2) -> None:
+        """Thay các lượt cũ bằng bản tóm tắt, chỉ giữ nguyên `keep_recent` lượt gần nhất."""
+        self.summary = summary.strip()
+        self.turns = self.turns[-keep_recent:] if keep_recent > 0 else []
+        if self.on_update:
+            self.on_update(self)
 
     def add_turn(self, question: str, answer: str) -> None:
         self.turns.append((question, answer))
@@ -82,7 +120,7 @@ class PgSessionStore:
                 ON CONFLICT (session_id) DO UPDATE SET
                     turns = EXCLUDED.turns,
                     updated_at = CURRENT_TIMESTAMP;
-            """, (session.id, session.user_id, json.dumps(session.turns, ensure_ascii=False)))
+            """, (session.id, session.user_id, encode_turns(session)))
 
     def get(self, session_id: str | None, user_id: str | None = None) -> Session:
         import psycopg
@@ -95,11 +133,12 @@ class PgSessionStore:
                 ).fetchone()
                 if row:
                     stored_user_id, raw_turns = row
-                    turns = [tuple(t) for t in raw_turns] if isinstance(raw_turns, list) else []
+                    turns, summary = decode_turns(raw_turns)
                     return Session(
                         id=session_id,
                         user_id=stored_user_id,
                         turns=turns,
+                        summary=summary,
                         max_turns=self.max_turns,
                         on_update=self.save,
                     )

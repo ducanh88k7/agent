@@ -25,13 +25,26 @@ class Budget:
 
     def charge_llm(self, usage: Usage) -> None:
         with self._lock:
-            self.llm_calls += 1
+            if getattr(usage, "_charged_budget", False):
+                return  # đã ghi nhận (vd TracedLLM đã charge) -> tránh đếm trùng
+            usage._charged_budget = True
+            self.llm_calls += max(1, int(getattr(usage, "calls", 0) or 0))
             self.tokens += usage.total
             self.usage.add(usage)
 
     def charge_tool(self) -> None:
         with self._lock:
             self.tool_calls += 1
+
+    def llm_exhausted(self) -> str | None:
+        """Kiểm tra giới hạn riêng của LLM để vẫn cho phép tổng hợp sau khi chạm trần tool."""
+        if self.llm_calls >= self.max_llm_calls:
+            return "hết số lần gọi LLM"
+        if self.tokens >= self.max_tokens:
+            return "hết ngân sách token"
+        if time.monotonic() > self.deadline:
+            return "quá thời gian"
+        return None
 
     def exhausted(self) -> str | None:
         if self.llm_calls >= self.max_llm_calls:

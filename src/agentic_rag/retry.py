@@ -1,13 +1,12 @@
 """Retry có backoff cho lỗi tạm thời (429 / 5xx). Free tier của Gemini hay gặp 429."""
 from __future__ import annotations
 
-import imp
+import logging
 import random
 import re
+import threading
 import time
 from typing import Callable, TypeVar
-import logging
-import threading
 
 T = TypeVar("T")
 _CODES = {408, 429, 500, 502, 503, 504, 529}

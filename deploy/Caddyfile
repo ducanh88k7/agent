@@ -1,0 +1,8 @@
+# Caddy tự xin và gia hạn chứng chỉ HTTPS cho {$DOMAIN} (cần DNS của tên miền trỏ về IP của VPS).
+{$DOMAIN} {
+	encode gzip
+	# flush_interval -1: đẩy từng mảnh SSE ngay lập tức thay vì gom đệm => chữ hiện dần
+	reverse_proxy api:8000 {
+		flush_interval -1
+	}
+}

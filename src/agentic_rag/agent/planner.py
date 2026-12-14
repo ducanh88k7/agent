@@ -10,6 +10,7 @@ from ..observability import Tracer
 from ..tools.base import ToolContext, ToolRegistry
 from . import prompts
 from .evidence import EvidenceStore
+from .fast_steps import run_fast_step, step_mode
 from .guardrails import Budget
 from .react import AgentSpec, ReActAgent, make_submit_tool
 
@@ -100,11 +101,15 @@ class PlanExecutor:
         hint = f"\nSuggested tool: {step.tool_hint}" if step.tool_hint else ""
         user = (f"<overall_question>{question}</overall_question>\n<your_step id=\"{step.id}\">{step.goal}</your_step>{hint}\n"
                 f"<results_of_previous_steps>\n{deps or '(none)'}\n</results_of_previous_steps>")
+        if step_mode() == "auto":  # đường nhanh (tool trực tiếp / một lời gọi LLM); None => dùng ReAct như cũ
+            fast = run_fast_step(self, step, user, ctx, budget)
+            if fast is not None:
+                return fast
         agent = ReActAgent(self.llm, AgentSpec(f"step:{step.id}", prompts.step_system(ctx.today.isoformat(), self.s.domain),
                                                self.tools, self.s.main_model, self.s.step_max_steps), self.tracer, self.s)
         run = agent.run([Message("user", user)], ctx, budget, finish_tool=make_submit_tool())
         status = "insufficient" if run.status == "partial" else run.status
-        self.tracer.event("step", id=step.id, status=status, tool_calls=run.tool_calls, answer=run.text[:200])
+        self.tracer.event("step", id=step.id, status=status, tool_calls=run.tool_calls, answer=run.text[:200], mode="react")
         return StepResult(step.id, step.goal, status, run.text)
 
     def run(self, question: str, plan: list[PlanStep], ctx: ToolContext, budget: Budget) -> list[StepResult]:
@@ -140,6 +145,11 @@ class PlanExecutor:
 
 def synthesize(llm: LLMClient, settings, question: str, results: list[StepResult], ctx: ToolContext, budget: Budget) -> str:
     body = "\n".join(f"[{r.id}] ({r.status}) {r.goal}\n{r.answer}" for r in results)
+    if budget.llm_exhausted():
+        available = [f"[{r.id}] {r.answer}" for r in results if r.status != "skipped" and r.answer.strip()]
+        if available:
+            return "Đã hết ngân sách; kết quả các bước đã thu thập:\n" + "\n".join(available)
+        return "Đã hết ngân sách trước khi có kết quả để tổng hợp."
     resp = llm.chat([Message("user", f"<question>{question}</question>\n<step_results>\n{body}\n</step_results>")],
                     system=prompts.synth_system(ctx.today.isoformat()), model=settings.main_model, max_tokens=settings.max_output_tokens)
     budget.charge_llm(resp.usage)

@@ -1,18 +1,20 @@
 """Điều phối một lượt hỏi: guardrail -> router -> (direct | rag | agent | plan | clarify) -> kiểm tra trích dẫn + critic -> trả lời."""
 from __future__ import annotations
 
-import imp
+import copy
 import json
 import logging
 import re
 import time
-import copy
-
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Iterator
-from ..llm.traced import TracedLLM
+
 from ..llm.base import LLMClient, LLMError, Message
+from ..cache import make_cache
+from ..online_eval import schedule as schedule_online_eval
+from .summarizer import maybe_summarize
+from ..llm.traced import TracedLLM
 from ..observability import Tracer
 from ..retrieval.pipeline import RAGPipeline
 from ..tools.base import ToolContext, ToolRegistry
@@ -57,6 +59,24 @@ class Answer:
 class AgenticRAG:
     def __init__(self, settings, llm: LLMClient, pipeline: RAGPipeline, registry: ToolRegistry):
         self.s, self.llm, self.pipeline, self.registry = settings, llm, pipeline, registry
+        self.cache = make_cache(settings, pipeline)  # None nếu CACHE_MODE=off (mặc định)
+
+    def _usage(self, budget, tracer) -> dict:
+        """Số liệu dùng cho một request. Ưu tiên số của Tracer (tính MỌI lời gọi LLM kể cả stream); thiếu thì dùng Budget."""
+        u = budget.usage
+        t = tracer.usage_summary()
+        use_t = t["llm_calls"] > 0
+        return {"llm_calls": t["llm_calls"] if use_t else budget.llm_calls, "tool_calls": budget.tool_calls,
+                "input_tokens": t["input_tokens"] if use_t else u.input_tokens,
+                "output_tokens": t["output_tokens"] if use_t else u.output_tokens,
+                "cost_usd": t["cost_usd"], "usage_estimated": t["usage_estimated"]}
+
+    def _bind(self, tracer: Tracer, budget: Budget | None = None) -> "AgenticRAG":
+        """Bản sao dùng riêng cho một request: llm được bọc để mỗi lần gọi LLM thành một span `llm_call` của trace này."""
+        bound = copy.copy(self)
+        bound._base_llm = self.llm      # client gốc (không gắn trace) cho việc chấm điểm nền
+        bound.llm = TracedLLM(self.llm, tracer, budget)
+        return bound
 
     # ------------------------------------------------------------------ API chính
     def ask(self, question: str, session: Session | None = None, *, user_id: str | None = None,
@@ -65,9 +85,10 @@ class AgenticRAG:
         session = session or Session(user_id=user_id, max_turns=s.history_turns)
         user_id = user_id or session.user_id
         tracer = Tracer(verbose=verbose, sink_dir=s.trace_dir)
-        self = self._bind(tracer)   
-        tracer.set_io(input=question)
         budget = Budget.from_settings(s)
+        self = self._bind(tracer, budget)  # từ đây self.llm là bản đã bọc; budget được charge ngay cả ở chat_stream
+        tracer.set_io(input=question)
+        tracer.set_identity(user_id=user_id, session_id=session.id)   # để Langfuse gom theo Users/Sessions
         evidence = EvidenceStore()
         today = date.fromisoformat(s.today) if s.today else date.today()
         ctx = ToolContext(evidence=evidence, settings=s, today=today, user_id=user_id, confirm=confirm)
@@ -80,9 +101,16 @@ class AgenticRAG:
             if not question:
                 return Answer("Bạn muốn hỏi điều gì?", "clarify", trace_id=tracer.trace_id)
             history = session.history()
+            hit = self.cache.lookup(question, history) if self.cache else None
+            if hit:  # trả lời từ cache: không gọi LLM nào
+                tracer.event("cache", hit=True, cache_kind=hit.kind, score=round(hit.score, 3), original_route=hit.route)
+                session.add_turn(question, hit.text)
+                tracer.set_io(output=hit.text)
+                tracer.set_meta(route="cache", cache=hit.kind, **tracer.usage_summary())
+                tracer.flush()
+                return Answer(hit.text, "cache", hit.sources, ["cache_hit"], tracer.trace_id,
+                              {"llm_calls": 0, "tool_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}, tracer.events)
             decision = Router(self.llm, s, self.registry.describe(), tracer).route(question, history)
-            if decision.usage:
-                budget.charge_llm(decision.usage)
             route, q = decision.route, decision.standalone_question
             if route == "clarify":
                 text = decision.clarifying_question or "Bạn có thể nói rõ hơn được không?"
@@ -97,6 +125,8 @@ class AgenticRAG:
                 text = self._agent(q, history, ctx, tracer, budget)
             text, w = self._finalize(q, text, route, ctx, tracer, budget)
             warnings += w
+            if self.cache:
+                self.cache.store(question, history, text, route, evidence.sources_for(text), warnings, tracer.events)
         except LLMError as e:
             log.exception("LLM error")
             tracer.event("error", type="LLMError", message=str(e))
@@ -107,12 +137,13 @@ class AgenticRAG:
             text, warnings = "Xin lỗi, đã có lỗi khi xử lý câu hỏi. Bạn vui lòng thử lại.", ["internal_error"]
         else:
             session.add_turn(question, text)
+            maybe_summarize(self.llm, s, session)   # chỉ chạy khi lịch sử vượt ngân sách token
         tracer.set_io(output=text)
+        usage = self._usage(budget, tracer)
+        tracer.set_meta(route=route, warnings=warnings, **usage)
         tracer.flush()
-        u = budget.usage
-        return Answer(text, route, evidence.sources_for(text), warnings, tracer.trace_id,
-                      {"llm_calls": budget.llm_calls, "tool_calls": budget.tool_calls, "input_tokens": u.input_tokens,
-                       "output_tokens": u.output_tokens}, tracer.events)
+        schedule_online_eval(self, question, text, route, evidence, tracer)   # chấm điểm nền (mặc định tắt)
+        return Answer(text, route, evidence.sources_for(text), warnings, tracer.trace_id, usage, tracer.events)
 
     def ask_stream(self, question: str, session: Session | None = None, *, user_id: str | None = None,
                    confirm=None, verbose: bool = False) -> Iterator[StreamEvent]:
@@ -128,9 +159,10 @@ class AgenticRAG:
         session = session or Session(user_id=user_id, max_turns=s.history_turns)
         user_id = user_id or session.user_id
         tracer = Tracer(verbose=verbose, sink_dir=s.trace_dir)
-        self = self._bind(tracer)
-        tracer.set_io(input=question)
         budget = Budget.from_settings(s)
+        self = self._bind(tracer, budget)  # từ đây self.llm là bản đã bọc; budget được charge ngay cả ở chat_stream
+        tracer.set_io(input=question)
+        tracer.set_identity(user_id=user_id, session_id=session.id)   # để Langfuse gom theo Users/Sessions
         evidence = EvidenceStore()
         today = date.fromisoformat(s.today) if s.today else date.today()
         ctx = ToolContext(evidence=evidence, settings=s, today=today, user_id=user_id, confirm=confirm)
@@ -151,14 +183,31 @@ class AgenticRAG:
                 total_time_ms = round((time.monotonic() - t0) * 1000, 2)
                 yield StreamEvent("done", {"answer": msg, "route": "clarify", "sources": [], "warnings": [],
                                            "ttft_ms": ttft_ms, "total_time_ms": total_time_ms, "session_id": session.id,
-                                           "trace_id": tracer.trace_id, "usage": {}})
+                                           "trace_id": tracer.trace_id, "langfuse_trace_id": tracer.lf_trace_id, "usage": {}})
                 return
 
             history = session.history()
+            hit = self.cache.lookup(question, history) if self.cache else None
+            if hit:  # trả lời từ cache: không gọi LLM nào
+                tracer.event("cache", hit=True, cache_kind=hit.kind, score=round(hit.score, 3), original_route=hit.route)
+                yield StreamEvent("status", {"stage": "cache", "message": "Trả lời từ bộ nhớ đệm", "kind": hit.kind})
+                mark_first_token()
+                for w in re.split(r"(\s+)", hit.text):
+                    if w:
+                        yield StreamEvent("token", {"chunk": w})
+                session.add_turn(question, hit.text)
+                tracer.set_io(output=hit.text)
+                tracer.set_meta(route="cache", cache=hit.kind)
+                tracer.flush()
+                total_ms = round((time.monotonic() - t0) * 1000, 2)
+                ttft_ms = round((first_token_time - t0) * 1000, 2) if first_token_time else total_ms
+                yield StreamEvent("done", {"answer": hit.text, "route": "cache", "sources": hit.sources, "warnings": ["cache_hit"],
+                                           "ttft_ms": ttft_ms, "total_time_ms": total_ms, "tokens_per_second": None,
+                                           "session_id": session.id, "trace_id": tracer.trace_id, "langfuse_trace_id": tracer.lf_trace_id,
+                                           "usage": {"llm_calls": 0, "tool_calls": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0}})
+                return
             yield StreamEvent("status", {"stage": "routing", "message": "Đang định tuyến câu hỏi..."})
             decision = Router(self.llm, s, self.registry.describe(), tracer).route(question, history)
-            if decision.usage:
-                budget.charge_llm(decision.usage)
             route, q = decision.route, decision.standalone_question
 
             yield StreamEvent("status", {"stage": "routed", "route": route, "standalone_question": q, "reason": decision.reason})
@@ -215,6 +264,8 @@ class AgenticRAG:
             final_text = "".join(full_text_chunks)
             final_text, w = self._finalize(q, final_text, route, ctx, tracer, budget)
             warnings += w
+            if self.cache:
+                self.cache.store(question, history, final_text, route, evidence.sources_for(final_text), warnings, tracer.events)
         except LLMError as e:
             log.exception("LLM error")
             tracer.event("error", type="LLMError", message=str(e))
@@ -231,15 +282,18 @@ class AgenticRAG:
             final_text, warnings = err_msg, ["internal_error"]
         else:
             session.add_turn(question, final_text)
+            maybe_summarize(self.llm, s, session)   # chỉ chạy khi lịch sử vượt ngân sách token
 
         tracer.set_io(output=final_text)
-        tracer.flush()
         total_time_ms = round((time.monotonic() - t0) * 1000, 2)
         ttft_ms = round((first_token_time - t0) * 1000, 2) if first_token_time else total_time_ms
-        u = budget.usage
+        usage = self._usage(budget, tracer)
 
         gen_duration_s = (total_time_ms - ttft_ms) / 1000.0
-        tps = round(u.output_tokens / gen_duration_s, 2) if (gen_duration_s > 0.05 and u.output_tokens > 0) else None
+        tps = round(usage["output_tokens"] / gen_duration_s, 2) if (gen_duration_s > 0.05 and usage["output_tokens"] > 0) else None
+        tracer.set_meta(route=route, warnings=warnings, ttft_ms=ttft_ms, total_time_ms=total_time_ms, **usage)
+        tracer.flush()
+        schedule_online_eval(self, question, final_text, route, evidence, tracer)   # chấm điểm nền (mặc định tắt)
 
         yield StreamEvent("done", {
             "answer": final_text,
@@ -250,8 +304,8 @@ class AgenticRAG:
             "total_time_ms": total_time_ms,
             "tokens_per_second": tps,
             "session_id": session.id,
-            "trace_id": tracer.trace_id,
-            "usage": {"llm_calls": budget.llm_calls, "tool_calls": budget.tool_calls, "input_tokens": u.input_tokens, "output_tokens": u.output_tokens}
+            "trace_id": tracer.trace_id, "langfuse_trace_id": tracer.lf_trace_id,
+            "usage": usage
         })
 
     # ------------------------------------------------------------------ các route
@@ -318,7 +372,3 @@ class AgenticRAG:
             feedback = "; ".join(problems) + (f". {verdict.feedback}" if verdict and verdict.feedback else "")
             answer = critic.revise(q, answer, feedback, ev, budget)
         return answer, warnings
-    def _bind(self, tracer):
-        bound = copy.copy(self)
-        bound.llm = TracedLLM(self.llm, tracer)
-        return bound

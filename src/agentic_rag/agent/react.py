@@ -129,6 +129,14 @@ class ReActAgent:
     # ------------------------------------------------------------------ hết ngân sách: trả lời tốt nhất có thể
     def _force_finish(self, messages: list[Message], why: str, steps: int, n_tools: int, budget: Budget, stop: str) -> AgentRun:
         self.tracer.event("budget", reason=why, stop=stop)
+        if budget.llm_exhausted():
+            # Không vượt trần để gọi thêm LLM; dùng các quan sát tool đã có làm câu trả lời một phần.
+            observations = [m.content.strip() for m in messages if m.role == "tool" and m.content.strip()]
+            if not observations:
+                observations = [m.content.strip() for m in reversed(messages)
+                                if m.role == "assistant" and m.content.strip() and not m.tool_calls][:1]
+            text = "\n".join(observations[-3:]) or f"Đã dừng vì {why}; chưa có kết quả để tổng hợp."
+            return AgentRun(text, "partial", stop, steps, n_tools, messages)
         messages = list(messages) + [Message("user", f"[Hệ thống] Dừng gọi công cụ ({why}). Dựa trên thông tin đã thu thập, hãy đưa ra "
                                                      "câu trả lời tốt nhất có thể và nói rõ phần nào chưa chắc chắn hoặc chưa tìm được.")]
         resp = self.llm.chat(messages, system=self.spec.system_prompt, tools=None, model=self.spec.model, max_tokens=self.s.max_output_tokens,trace_label=f"{self.spec.name}#final")

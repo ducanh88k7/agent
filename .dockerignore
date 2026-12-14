@@ -11,3 +11,6 @@ __pycache__
 runs/*.jsonl
 .index/
 .env
+.env.*
+skills/
+.env

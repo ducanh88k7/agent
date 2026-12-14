@@ -4,7 +4,7 @@ import pytest
 
 from agentic_rag.agent.evidence import EvidenceStore
 from agentic_rag.agent.guardrails import Budget, looks_like_injection
-from agentic_rag.agent.planner import parse_steps
+from agentic_rag.agent.planner import StepResult, parse_steps, synthesize
 from agentic_rag.agent.react import AgentSpec, ReActAgent, make_submit_tool
 from agentic_rag.agent.router import Router
 from agentic_rag.llm.base import Message, extract_json
@@ -54,6 +54,22 @@ def test_react_respects_tool_budget(settings, pipeline):
     run = ag.run([Message("user", "x")], ctx, b)
     tool_msgs = [m for m in llm.calls[1]["messages"] if m.role == "tool"]
     assert not tool_msgs[0].is_error and tool_msgs[1].is_error and "ngân sách" in tool_msgs[1].content
+
+
+def test_react_does_not_exceed_llm_budget_to_force_finish(settings, pipeline):
+    ag, llm, ctx, _ = make_agent(settings, pipeline, [tool_calls(("calculate", {"expression": "2+3"}))])
+    budget = Budget(max_llm_calls=1, max_tool_calls=10, max_tokens=10_000, timeout_s=60)
+    run = ag.run([Message("user", "2+3?")], ctx, budget)
+    assert run.status == "partial" and "= 5" in run.text
+    assert len(llm.calls) == budget.llm_calls == 1
+
+
+def test_plan_synthesis_does_not_call_llm_after_budget_exhaustion(settings, pipeline):
+    llm = MockLLM([])
+    ctx = ToolContext(EvidenceStore(), settings, date(2026, 12, 20), "SV001")
+    budget = Budget(max_llm_calls=0, max_tool_calls=10, max_tokens=10_000, timeout_s=60)
+    text = synthesize(llm, settings, "question", [StepResult("s1", "calculate", "ok", "result 5")], ctx, budget)
+    assert "result 5" in text and llm.calls == []
 
 
 def test_react_submit_result_ends_step(settings, pipeline):

@@ -21,7 +21,7 @@ class ToolContext:
     settings: Any
     today: date
     user_id: str | None = None
-    confirm: Callable[[str, dict], bool] | None = None  # human-in-the-loop cho tool ghi
+    confirm: Callable[[str, dict], "bool | str"] | None = None  # human-in-the-loop cho tool ghi; trả str = thông điệp "chờ xác nhận" cho agent
     extras: dict = field(default_factory=dict)
 
 
@@ -120,10 +120,17 @@ class ToolRegistry:
         args, err = validate_args(tool.parameters, call.arguments)
         if err:
             return ToolResult(False, f"Tham số không hợp lệ cho {call.name}: {err}")
-        if tool.requires_confirmation and not (ctx.confirm and ctx.confirm(tool.name, args)):
-            return ToolResult(False, "Hành động này cần người dùng xác nhận nhưng chưa được xác nhận nên KHÔNG được thực hiện.")
+        if tool.requires_confirmation:
+            ok = ctx.confirm(tool.name, args) if ctx.confirm else False
+            if ok is not True:  # str = callback đã tạo yêu cầu chờ xác nhận (HTTP); còn lại = từ chối
+                msg = ok if isinstance(ok, str) else "Hành động này cần người dùng xác nhận nhưng chưa được xác nhận nên KHÔNG được thực hiện."
+                return ToolResult(False, msg)
         try:
             out = tool.func(args, ctx)
-        except Exception as e:  # noqa: BLE001 - trả lỗi về cho agent để nó tự sửa
+        except Exception as e:  # noqa: BLE001
+            # If postgres is explicitly configured, infrastructure failure must be visible;
+            # do not convert to a normal tool failure that could allow silent fallback behavior.
+            if ctx.settings and getattr(ctx.settings, "student_source", "json") == "postgres" and call.name == "get_student_record":
+                raise
             return ToolResult(False, f"Lỗi khi chạy {call.name}: {type(e).__name__}: {e}")
         return out if isinstance(out, ToolResult) else ToolResult(True, str(out))

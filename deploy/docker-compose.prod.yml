@@ -1,0 +1,61 @@
+# Triển khai trên một VPS: Caddy (HTTPS tự động) -> api -> db. Chạy:
+#   cp .env.example .env   # điền khoá API, DB_PASSWORD, API_KEY, DOMAIN...
+#   docker compose -f deploy/docker-compose.prod.yml --env-file .env up -d --build
+# Khác bản dev: db KHÔNG mở cổng ra ngoài, api KHÔNG mở cổng (chỉ Caddy nói chuyện với api), có HTTPS.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Cần đặt DB_PASSWORD trong .env}
+      POSTGRES_DB: ${DB_NAME:-agentic_rag}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../db/schema.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-agentic_rag}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD}@db:5432/${DB_NAME:-agentic_rag}
+      - SESSION_STORE=postgres
+      - API_KEY=${API_KEY:?Cần đặt API_KEY trong .env}
+      - CORS_ORIGINS=https://${DOMAIN:?Cần đặt DOMAIN trong .env}
+      - TRUST_PROXY=1
+      - API_RATE_LIMIT_PER_MIN=${API_RATE_LIMIT_PER_MIN:-30}
+      - LANGFUSE_DEBUG=false
+    volumes:
+      - ../data:/app/data:ro
+      - ../runs:/app/runs
+    depends_on:
+      db:
+        condition: service_healthy
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
