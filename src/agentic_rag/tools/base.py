@@ -12,6 +12,7 @@ from ..llm.base import ToolCall, ToolSpec
 
 if TYPE_CHECKING:  # tránh import vòng
     from ..agent.evidence import EvidenceStore
+    from ..auth import Principal
 
 
 @dataclass
@@ -23,6 +24,7 @@ class ToolContext:
     user_id: str | None = None
     confirm: Callable[[str, dict], "bool | str"] | None = None  # human-in-the-loop cho tool ghi; trả str = thông điệp "chờ xác nhận" cho agent
     extras: dict = field(default_factory=dict)
+    principal: "Principal | None" = None
 
 
 @dataclass
@@ -40,6 +42,7 @@ class Tool:
     tags: tuple[str, ...] = ()
     read_only: bool = True
     requires_confirmation: bool = False
+    required_permission: str | None = None
 
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)
@@ -117,6 +120,13 @@ class ToolRegistry:
         tool = self._tools.get(call.name)
         if tool is None:
             return ToolResult(False, f"Công cụ '{call.name}' không tồn tại. Công cụ hiện có: {', '.join(self._tools)}")
+        # HTTP workflows always carry a server-built Principal. The model cannot change it.
+        # Internal in-process calls without a Principal remain a trusted application boundary.
+        principal = getattr(ctx, "principal", None)
+        if principal is not None and (
+            not tool.required_permission or tool.required_permission not in principal.permissions
+        ):
+            return ToolResult(False, "Không đủ quyền để gọi công cụ này.")
         args, err = validate_args(tool.parameters, call.arguments)
         if err:
             return ToolResult(False, f"Tham số không hợp lệ cho {call.name}: {err}")

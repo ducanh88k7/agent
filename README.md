@@ -48,6 +48,26 @@ python -m agentic_rag.cli chat --user SV001            # hội thoại nhiều l
 python -m agentic_rag.cli serve                        # API: POST /chat, GET /health
 ```
 
+Để chạy API, cấu hình `AUTH_SECRET`, `AUTH_ISSUER` và `AUTH_AUDIENCE` trong `.env` theo trusted issuer của bạn trước khi khởi động. Không có giá trị production mặc định trong repository.
+
+### Chạy API với xác thực
+
+API mặc định yêu cầu `Authorization: Bearer <JWT>`. Chỉ xác minh token HS256 do trusted issuer cấp; ứng dụng không có login/token issuance. Cần đặt `AUTH_SECRET` (tối thiểu 32 byte ngẫu nhiên), `AUTH_ISSUER` và `AUTH_AUDIENCE`; thiếu cấu hình sẽ khiến API từ chối khởi động/xác thực. Không dùng `X-User-Id` hay `API_KEY` để xác thực người dùng. Chế độ `AUTH_MODE=dev_header` chỉ hoạt động khi `APP_ENV=development` hoặc `test`; không dùng ngoài môi trường đó.
+
+Sinh `AUTH_SECRET` bằng CSPRNG, không dùng password, passphrase hay chuỗi tự nghĩ. Có thể dùng Python chuẩn:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Đưa kết quả trực tiếp vào secret manager hoặc cấu hình môi trường triển khai; không commit vào repository và không ghi giá trị secret ra log.
+
+Role được gán phía server qua `RBAC_ROLE_BINDINGS`, là JSON object ánh xạ JWT `sub` sang một hoặc nhiều role, ví dụ `{"SV001":["student"],"staff-01":["staff"]}`. Mặc định `{}` không cấp role nào; role/permission trong request hoặc JWT không được dùng để gán quyền. Các role hiện có: `student`, `staff`, `admin`. `student` có quyền thao tác trên tài nguyên của chính mình; `staff` chỉ có chat/tri thức và tiện ích; `admin` có các quyền RBAC hiện có nhưng vẫn không vượt qua ownership. Chỉ gán `admin` qua cấu hình server được bảo vệ.
+
+Frontend demo nhận JWT thủ công trong ô token và chỉ giữ trong trang hiện tại; token không được lưu vào localStorage và bị xóa khi tải lại. Do chưa có IdP/login, phát hành, thu hồi và phân phối token là trách nhiệm của hệ thống trusted issuer bên ngoài.
+
+Rate limiter hiện nhóm theo IP kết nối trực tiếp và bỏ qua `X-Forwarded-For`. Sau reverse proxy như Caddy, nhiều client có thể dùng chung bucket của proxy; state hiện cũng nằm trong từng process. Trước khi mở rộng production traffic cần cấu hình trusted proxy rõ ràng, chỉ lấy client IP qua proxy/hop được tin cậy, và dùng shared rate-limit state hoặc giới hạn tại gateway để tránh throttling chéo giữa người dùng. Không bật tin cậy `X-Forwarded-For` một cách tổng quát.
+
 `-v` in trace từng bước (route → LLM → tool → plan → critic). Mỗi lượt cũng được lưu ở `runs/<trace_id>.jsonl`.
 Câu thử: *"Học phí 16 tín chỉ ngành CNTT và ĐTVT khác nhau bao nhiêu, em có được học bổng không?"* (→ route `plan`),
 *"Nộp đơn bảo lưu trước bao lâu?"* (→ `rag`), *"Em (SV002) có được bảo lưu không?"* (→ `agent`, SV002 đang bị kỷ luật cảnh cáo).

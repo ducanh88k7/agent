@@ -15,6 +15,7 @@ from ..cache import make_cache
 from ..online_eval import schedule as schedule_online_eval
 from .summarizer import maybe_summarize
 from ..llm.traced import TracedLLM
+from ..auth import Principal
 from ..observability import Tracer
 from ..retrieval.pipeline import RAGPipeline
 from ..tools.base import ToolContext, ToolRegistry
@@ -80,8 +81,12 @@ class AgenticRAG:
 
     # ------------------------------------------------------------------ API chính
     def ask(self, question: str, session: Session | None = None, *, user_id: str | None = None,
-            confirm=None, verbose: bool = False) -> Answer:
+            confirm=None, verbose: bool = False, principal: Principal | None = None) -> Answer:
         s = self.s
+        if principal is not None:
+            if user_id is not None and user_id != principal.user_id:
+                raise ValueError("user_id must match the authenticated Principal.")
+            user_id = principal.user_id
         session = session or Session(user_id=user_id, max_turns=s.history_turns)
         user_id = user_id or session.user_id
         tracer = Tracer(verbose=verbose, sink_dir=s.trace_dir)
@@ -91,7 +96,8 @@ class AgenticRAG:
         tracer.set_identity(user_id=user_id, session_id=session.id)   # để Langfuse gom theo Users/Sessions
         evidence = EvidenceStore()
         today = date.fromisoformat(s.today) if s.today else date.today()
-        ctx = ToolContext(evidence=evidence, settings=s, today=today, user_id=user_id, confirm=confirm)
+        ctx = ToolContext(evidence=evidence, settings=s, today=today, user_id=user_id,
+                          confirm=confirm, principal=principal)
         ctx.extras["budget"] = budget  # để tool 'delegate' (multi-agent sau này) dùng chung ngân sách
         ctx.extras["tracer"] = tracer
         question = sanitize_user_input(question)
@@ -146,7 +152,7 @@ class AgenticRAG:
         return Answer(text, route, evidence.sources_for(text), warnings, tracer.trace_id, usage, tracer.events)
 
     def ask_stream(self, question: str, session: Session | None = None, *, user_id: str | None = None,
-                   confirm=None, verbose: bool = False) -> Iterator[StreamEvent]:
+                   confirm=None, verbose: bool = False, principal: Principal | None = None) -> Iterator[StreamEvent]:
         t0 = time.monotonic()
         first_token_time: float | None = None
 
@@ -156,6 +162,10 @@ class AgenticRAG:
                 first_token_time = time.monotonic()
 
         s = self.s
+        if principal is not None:
+            if user_id is not None and user_id != principal.user_id:
+                raise ValueError("user_id must match the authenticated Principal.")
+            user_id = principal.user_id
         session = session or Session(user_id=user_id, max_turns=s.history_turns)
         user_id = user_id or session.user_id
         tracer = Tracer(verbose=verbose, sink_dir=s.trace_dir)
@@ -165,7 +175,8 @@ class AgenticRAG:
         tracer.set_identity(user_id=user_id, session_id=session.id)   # để Langfuse gom theo Users/Sessions
         evidence = EvidenceStore()
         today = date.fromisoformat(s.today) if s.today else date.today()
-        ctx = ToolContext(evidence=evidence, settings=s, today=today, user_id=user_id, confirm=confirm)
+        ctx = ToolContext(evidence=evidence, settings=s, today=today, user_id=user_id,
+                          confirm=confirm, principal=principal)
         ctx.extras["budget"] = budget
         ctx.extras["tracer"] = tracer
         question = sanitize_user_input(question)

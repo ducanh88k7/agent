@@ -1,5 +1,5 @@
 # Triển khai trên một VPS: Caddy (HTTPS tự động) -> api -> db. Chạy:
-#   cp .env.example .env   # điền khoá API, DB_PASSWORD, API_KEY, DOMAIN...
+#   cp .env.example .env   # điền LLM key, DB_PASSWORD, JWT config, DOMAIN...
 #   docker compose -f deploy/docker-compose.prod.yml --env-file .env up -d --build
 # Khác bản dev: db KHÔNG mở cổng ra ngoài, api KHÔNG mở cổng (chỉ Caddy nói chuyện với api), có HTTPS.
 services:
@@ -28,9 +28,12 @@ services:
     environment:
       - DATABASE_URL=postgresql://${DB_USER:-postgres}:${DB_PASSWORD}@db:5432/${DB_NAME:-agentic_rag}
       - SESSION_STORE=postgres
-      - API_KEY=${API_KEY:?Cần đặt API_KEY trong .env}
+      - APP_ENV=production
+      - AUTH_MODE=jwt
+      - AUTH_SECRET=${AUTH_SECRET:?Cần đặt AUTH_SECRET trong .env}
+      - AUTH_ISSUER=${AUTH_ISSUER:?Cần đặt AUTH_ISSUER trong .env}
+      - AUTH_AUDIENCE=${AUTH_AUDIENCE:?Cần đặt AUTH_AUDIENCE trong .env}
       - CORS_ORIGINS=https://${DOMAIN:?Cần đặt DOMAIN trong .env}
-      - TRUST_PROXY=1
       - API_RATE_LIMIT_PER_MIN=${API_RATE_LIMIT_PER_MIN:-30}
       - LANGFUSE_DEBUG=false
     volumes:

@@ -17,7 +17,7 @@ def test_offline_demo_scenarios_run_end_to_end(name):
     assert ("18/01/2027" if name == "agent" else "8.320.000") in ans.text
 
 
-def test_api_contract(settings, monkeypatch, pipeline):
+def test_api_contract(settings, monkeypatch, pipeline, bearer_headers):
     from fastapi.testclient import TestClient
     import agentic_rag.app as api
     from agentic_rag.llm.mock import reply
@@ -25,10 +25,10 @@ def test_api_contract(settings, monkeypatch, pipeline):
     monkeypatch.setattr(api, "_engine", build_app(settings, llm=MockLLM([reply("Chào bạn!")] * 3), pipeline=pipeline))
     c = TestClient(api.app)
     assert c.get("/health").json()["chunks"] > 0
-    r = c.post("/chat", json={"message": "Xin chào"}, headers={"X-User-Id": "SV001"})
+    r = c.post("/chat", json={"message": "Xin chào"}, headers=bearer_headers("SV001"))
     assert r.status_code == 200 and r.json()["route"] == "direct" and r.json()["session_id"]
     sid = r.json()["session_id"]
     # session của người khác bị từ chối + lỗi có cấu trúc thống nhất
-    r2 = c.post("/chat", json={"message": "hi", "session_id": sid}, headers={"X-User-Id": "SV002"})
+    r2 = c.post("/chat", json={"message": "hi", "session_id": sid}, headers=bearer_headers("SV002"))
     assert r2.status_code == 403 and r2.json()["error"]["code"] == "HTTP_403"
-    assert c.post("/chat", json={"message": ""}).status_code == 422
+    assert c.post("/chat", json={"message": ""}, headers=bearer_headers()).status_code == 422

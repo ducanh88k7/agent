@@ -5,6 +5,7 @@ pytest>=8
 httpx>=0.27
 fastapi>=0.110
 uvicorn>=0.29
+PyJWT>=2.8,<3
 
 # Chọn nhà cung cấp LLM (cài cái bạn dùng)
 google-genai>=1.0        # Gemini (free tier)
@@ -14,4 +15,10 @@ google-genai>=1.0        # Gemini (free tier)
 # sentence-transformers>=3.0   # BGE-M3 + bge-reranker-v2-m3 (tải model vài GB)
 pgvector>=0.3.0
 psycopg[binary]>=3.1.0
+
+# Migration M1.1 (Alembic + SQLAlchemy; psycopg[pool] dùng ở M1.4)
+alembic>=1.13
+SQLAlchemy>=2.0
+psycopg[binary,pool]>=3.1
+
 langfuse>=4.18,<5

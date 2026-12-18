@@ -2,7 +2,8 @@
 
 Ví dụ:
   python scripts/bench.py --url http://localhost:8000 --n 20 --concurrency 1 3
-  python scripts/bench.py --url https://ten-mien.com --api-key KEY --user SV001 --file data/eval/rag_eval.jsonl --out runs/bench.json
+  # Set CAMPUSOPS_BEARER_TOKEN in the shell, then run:
+  python scripts/bench.py --url https://ten-mien.com --file data/eval/rag_eval.jsonl --out runs/bench.json
 
 Lưu ý: free tier giới hạn RPM của Gemini nên số liệu throughput khi dùng LLM thật phản ánh hạn mức chứ không phải sức chứa của ứng dụng.
 Muốn đo riêng phần ứng dụng/truy xuất, chạy server với LLM_PROVIDER=mock (xem docs).
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
 import time
@@ -100,11 +102,11 @@ def main(argv=None) -> int:
     ap.add_argument("--n", type=int, default=12, help="Số request mỗi mức song song")
     ap.add_argument("--concurrency", type=int, nargs="+", default=[1, 3])
     ap.add_argument("--file", default=None, help="jsonl có trường q (vd data/eval/rag_eval.jsonl)")
-    ap.add_argument("--api-key", default=None)
-    ap.add_argument("--user", default=None, help="Giá trị X-User-Id")
+    ap.add_argument("--token-env", default="CAMPUSOPS_BEARER_TOKEN", help="Tên biến môi trường chứa JWT (không truyền token qua argv)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
-    headers = {k: v for k, v in {"X-Api-Key": a.api_key, "X-User-Id": a.user}.items() if v}
+    token = os.getenv(a.token_env)
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     report = []
     with httpx.Client(base_url=a.url) as client:
         for c in a.concurrency:

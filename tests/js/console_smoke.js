@@ -13,6 +13,7 @@ const fakeFetch = async (url, opts = {}) => {
   calls.push({ url, opts, body: opts.body ? JSON.parse(opts.body) : null });
   if (url === "/confirm") return { ok: true, status: 200, json: async () => ({ status: "executed", result: "Đã ghi nhận đơn bảo lưu" }) };
   if (scenario === "429") return streamResponse("", 429, { "Retry-After": "3" });
+  if (scenario === "401") return streamResponse("", 401);
   const done = { rag: { answer: "Sinh viên phải nộp đơn trước ít nhất 2 tuần [S1].", route: "rag", sources: [{ id: "S1", source: "quy-che.md", section: "Điều 12", score: 0.8 }], warnings: [], ttft_ms: 2100, total_time_ms: 2600, tokens_per_second: 40, session_id: "sess-abcdef123456", trace_id: "abc123abc123", langfuse_trace_id: "f".repeat(32), usage: { llm_calls: 2, tool_calls: 0, input_tokens: 700, output_tokens: 90, cost_usd: 0.000312, usage_estimated: true } },
     cache: { answer: "Trả lời từ cache.", route: "cache", sources: [], warnings: ["cache_hit"], ttft_ms: 12, total_time_ms: 15, session_id: "sess-abcdef123456", usage: { llm_calls: 0, tool_calls: 0, input_tokens: 0, output_tokens: 0, cost_usd: 0 } },
     pending: { answer: "Mình đã tạo yêu cầu, bạn bấm Xác nhận nhé.", route: "agent", sources: [], warnings: [], ttft_ms: 900, total_time_ms: 1200, session_id: "sess-abcdef123456", usage: { llm_calls: 3, tool_calls: 1, input_tokens: 10, output_tokens: 5, cost_usd: 0.0001 }, pending_actions: [{ action_id: "ab12cd34", tool: "submit_leave_request", args: { semester: "HK2 2026-2027", reason: "ốm" }, expires_in_s: 600 }] } }[scenario];
@@ -28,11 +29,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     beforeParse(w) { w.fetch = fakeFetch; w.TextDecoder = TextDecoder; Object.defineProperty(w.navigator, "clipboard", { value: { writeText: t => copied.push(t) }, configurable: true }); } });
   const w = dom.window, d = w.document, $ = s => d.querySelector(s);
   const waitIdle = async () => { for (let i = 0; i < 200 && $("#send").disabled; i++) await sleep(10); await sleep(20); };
+  $("#token").value = "test.jwt.token";
   assert.strictEqual(d.querySelectorAll("#chips button").length, 7, "7 nút câu hỏi mẫu");
 
   // 1) câu hỏi rag qua nút mẫu
   d.querySelector("#chips button").click(); await waitIdle();
-  assert.strictEqual(calls[0].url, "/chat/stream"); assert.strictEqual(calls[0].opts.headers["X-User-Id"], "SV001"); assert.strictEqual(calls[0].body.session_id, null);
+  assert.strictEqual(calls[0].url, "/chat/stream"); assert.strictEqual(calls[0].opts.headers.Authorization, "Bearer test.jwt.token"); assert.ok(!calls[0].opts.headers["X-User-Id"] && !calls[0].opts.headers["X-Api-Key"]); assert.strictEqual(calls[0].body.session_id, null);
   const a1 = d.querySelectorAll(".msg.assistant"); const last = a1[a1.length - 1];
   assert.ok(last.querySelector(".bubble").textContent.startsWith("Sinh viên phải nộp đơn"), "hiện câu trả lời");
   assert.ok(last.querySelector("sup.cite") && last.querySelector("sup.cite").title.includes("quy-che.md"), "chú thích [S1] có tooltip nguồn");
@@ -59,14 +61,20 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   scenario = "pending"; $("#msg").value = "xin bảo lưu"; $("#send").click(); await waitIdle();
   const box = d.querySelector(".pending"); assert.ok(box && box.textContent.includes("submit_leave_request") && box.textContent.includes("HK2 2026-2027"));
   [...box.querySelectorAll("button")].find(b => b.textContent === "Xác nhận").click(); await sleep(50);
-  const c = calls[calls.length - 1]; assert.strictEqual(c.url, "/confirm"); assert.deepStrictEqual(c.body, { action_id: "ab12cd34", approve: true }); assert.strictEqual(c.opts.headers["X-User-Id"], "SV001");
+  const c = calls[calls.length - 1]; assert.strictEqual(c.url, "/confirm"); assert.deepStrictEqual(c.body, { action_id: "ab12cd34", approve: true }); assert.strictEqual(c.opts.headers.Authorization, "Bearer test.jwt.token");
   assert.ok(box.textContent.includes("✅ Đã thực hiện: Đã ghi nhận đơn bảo lưu"));
 
   // 5) bị giới hạn tốc độ
   scenario = "429"; $("#msg").value = "nhanh quá"; $("#send").click(); await waitIdle();
   const errs = d.querySelectorAll(".bubble.err"); assert.ok(errs[errs.length - 1].textContent.includes("Thử lại sau 3 giây"));
 
-  // 6) phiên mới
+  // 6) thông báo xác thực nói rõ Bearer token
+  scenario = "401"; $("#msg").value = "token lỗi"; $("#send").click(); await waitIdle();
+  const authErrs = d.querySelectorAll(".bubble.err");
+  assert.ok(authErrs[authErrs.length - 1].textContent.includes("Bearer token"));
+  assert.ok(!authErrs[authErrs.length - 1].textContent.includes("API key"));
+
+  // 7) phiên mới
   $("#newSess").click(); assert.strictEqual($("#sess").textContent, "phiên mới");
   console.log("CONSOLE SMOKE TEST: OK (", calls.length, "lời gọi fetch )"); process.exit(0);
 })().catch(e => { console.error("FAIL:", e.message); process.exit(1); });

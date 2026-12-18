@@ -52,8 +52,8 @@ table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:4px 5px;b
   <aside class="side">
     <h2>Cài đặt</h2>
     <div class="card">
-      <label class="f" for="user">User ID (X-User-Id) — dùng SV001 để thử tra hồ sơ và xin bảo lưu</label><input type="text" id="user" />
-      <label class="f" for="apikey">API key (nếu server bật API_KEY)</label><input type="password" id="apikey" autocomplete="off" />
+      <label class="f" for="token">JWT Bearer token</label><input type="password" id="token" autocomplete="off" />
+      <p class="hint">Không có chức năng đăng nhập/cấp token. Token chỉ được giữ trong trang hiện tại và sẽ bị xóa khi tải lại.</p>
       <label class="f" for="lfbase">Địa chỉ project Langfuse (để mở trace). Dạng https://cloud.langfuse.com/project/…</label><input type="text" id="lfbase" placeholder="dán URL trang Tracing của bạn, bỏ phần sau /traces" />
     </div>
     <h2>Số liệu các lượt hỏi</h2>
@@ -76,14 +76,14 @@ const PRESETS = [
   ['Xin chào', 'Xin chào'],
 ];
 let sessionId = null, busy = false, runs = JSON.parse(store.get('runs', '[]'));
-$('#user').value = store.get('user', 'SV001'); $('#apikey').value = store.get('apikey', ''); $('#lfbase').value = store.get('lfbase', '');
-for (const id of ['user', 'apikey', 'lfbase']) $('#' + id).oninput = e => store.set(id, e.target.value);
+$('#lfbase').value = store.get('lfbase', '');
+$('#lfbase').oninput = e => store.set('lfbase', e.target.value);
 for (const [label, text] of PRESETS) { const b = el('button', '', label); b.onclick = () => send(text); $('#chips').append(b); }
 $('#newSess').onclick = () => { sessionId = null; $('#sess').textContent = 'phiên mới'; };
 $('#send').onclick = () => { const t = $('#msg').value.trim(); if (t) { $('#msg').value = ''; send(t); } };
 $('#msg').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#send').click(); } });
 
-const headers = () => { const h = { 'Content-Type': 'application/json' }; const u = $('#user').value.trim(), k = $('#apikey').value.trim(); if (u) h['X-User-Id'] = u; if (k) h['X-Api-Key'] = k; return h; };
+const headers = () => { const h = { 'Content-Type': 'application/json' }; const token = $('#token').value.trim(); if (token) h.Authorization = `Bearer ${token}`; return h; };
 const scroll = () => { const m = $('#msgs'); m.scrollTop = m.scrollHeight; };
 const fmtS = ms => ms == null ? '–' : (ms / 1000).toFixed(1) + 's';
 const fmtUsd = v => v == null ? '–' : v === 0 ? '0' : v < 0.0001 ? '<0.0001' : v.toFixed(4);
@@ -190,7 +190,7 @@ async function send(question) {
       let msg = ''; try { const j = await resp.json(); msg = (j.error && j.error.message) || ''; } catch {}
       const ra = resp.headers && resp.headers.get && resp.headers.get('Retry-After');
       text.className = 'bubble err';
-      text.textContent = resp.status === 429 ? `⏳ Bị giới hạn tốc độ (429). Thử lại sau ${ra || 'ít'} giây. ${msg}` : resp.status === 401 ? '🔑 Sai hoặc thiếu API key (401).' : `❌ Lỗi ${resp.status}: ${msg}`;
+      text.textContent = resp.status === 429 ? `⏳ Bị giới hạn tốc độ (429). Thử lại sau ${ra || 'ít'} giây. ${msg}` : resp.status === 401 ? '🔑 Bearer token bị thiếu hoặc không hợp lệ (401).' : `❌ Lỗi ${resp.status}: ${msg}`;
       return;
     }
     const reader = resp.body.getReader(), dec = new TextDecoder('utf-8'); let buf = '', streamed = false;

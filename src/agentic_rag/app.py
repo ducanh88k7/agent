@@ -6,10 +6,11 @@ import math
 import os
 import pathlib
 import time
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -17,6 +18,14 @@ from pydantic import BaseModel, Field
 
 from .agent.evidence import EvidenceStore
 from .agent.memory import SessionStore, make_session_store
+from .auth import AuthSettings, Principal, authenticate_request, validate_auth_settings
+from .authorization import (
+    AuthorizationConfigurationError,
+    Permission,
+    principal_with_roles,
+    require_permissions,
+    role_bindings_from_env,
+)
 from .config import Settings
 from .confirmations import PendingActions, make_confirm_callback
 from .factory import build_app
@@ -30,13 +39,20 @@ from .tools.base import ToolContext
 # Tool ghi qua API mặc định TẮT. Bật bằng API_WRITE_TOOLS=1: tool ghi không chạy ngay mà tạo yêu cầu chờ xác nhận (POST /confirm).
 WRITE_TOOLS = os.getenv("API_WRITE_TOOLS", "0") == "1"
 settings = replace(Settings.from_env(), enable_write_tools=WRITE_TOOLS)
-app = FastAPI(title="Agentic RAG", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    validate_auth_settings(AuthSettings.from_env())
+    role_bindings_from_env()
+    yield
+
+
+app = FastAPI(title="Agentic RAG", version="0.1.0", lifespan=lifespan)
 _origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]  # production: CORS_ORIGINS=https://ten-mien.com
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_origins,
     allow_methods=["*"],        # GET, POST, OPTIONS, v.v.
-    allow_headers=["*"],        # Accept, Content-Type, X-User-Id, X-Api-Key …
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Serve simple UI for SSE demo (frontend/index.html)
@@ -88,10 +104,16 @@ async def http_error(_: Request, exc: HTTPException):
     )
 
 
-def _check_key(x_api_key: str | None) -> None:
-    expected = os.getenv("API_KEY")
-    if expected and x_api_key != expected:
-        raise HTTPException(401, "API key không hợp lệ")
+def current_principal(
+    request: Request, _: None = Depends(rate_limit)
+) -> Principal:
+    try:
+        return principal_with_roles(
+            authenticate_request(request, AuthSettings.from_env()),
+            role_bindings_from_env(),
+        )
+    except AuthorizationConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from None
 
 
 def _confirm_cb(user_id: str | None, session_id: str):
@@ -115,50 +137,52 @@ def health():
 # -------------------------------------------------
 # Synchronous chat endpoint
 # -------------------------------------------------
-@app.post("/chat", dependencies=[Depends(rate_limit)])
+@app.post("/chat")
 def chat(
     req: ChatRequest,
-    x_user_id: str | None = Header(default=None),
-    x_api_key: str | None = Header(default=None),
+    principal: Principal = Depends(require_permissions(
+        Permission.CHAT_USE, principal_dependency=current_principal
+    )),
 ):
-    _check_key(x_api_key)
-    session = _sessions.get(req.session_id, x_user_id)
-    if session.user_id != x_user_id:
+    user_id = principal.user_id
+    session = _sessions.get(req.session_id, user_id)
+    if session.user_id != user_id:
         raise HTTPException(403, "Session không thuộc về người dùng này")
-    ans = engine().ask(req.message, session, user_id=x_user_id, confirm=_confirm_cb(x_user_id, session.id))
+    ans = engine().ask(req.message, session, principal=principal, confirm=_confirm_cb(user_id, session.id))
     out = {**ans.to_dict(), "session_id": session.id}
-    if WRITE_TOOLS and x_user_id:
-        out["pending_actions"] = [a.public() for a in _pending.list_for(x_user_id, session.id)]
+    if WRITE_TOOLS:
+        out["pending_actions"] = [a.public() for a in _pending.list_for(user_id, session.id)]
     return out
 
 
 # -------------------------------------------------
 # Streaming chat endpoint (SSE) – includes TTFT measurement
 # -------------------------------------------------
-@app.post("/chat/stream", dependencies=[Depends(rate_limit)])
+@app.post("/chat/stream")
 def chat_stream(
     req: ChatRequest,
-    x_user_id: str | None = Header(default=None),
-    x_api_key: str | None = Header(default=None),
+    principal: Principal = Depends(require_permissions(
+        Permission.CHAT_USE, principal_dependency=current_principal
+    )),
 ):
-    _check_key(x_api_key)
-    session = _sessions.get(req.session_id, x_user_id)
-    if session.user_id != x_user_id:
+    user_id = principal.user_id
+    session = _sessions.get(req.session_id, user_id)
+    if session.user_id != user_id:
         raise HTTPException(403, "Session không thuộc về người dùng này")
 
     request_start = time.time()
 
     def event_generator():
         first = True
-        for event in engine().ask_stream(req.message, session, user_id=x_user_id, confirm=_confirm_cb(x_user_id, session.id)):
+        for event in engine().ask_stream(req.message, session, principal=principal, confirm=_confirm_cb(user_id, session.id)):
             if first:
                 ttft_ms = int((time.time() - request_start) * 1000)
                 # Thêm TTFT vào metadata của event đầu tiên
                 if hasattr(event, "metadata") and isinstance(event.metadata, dict):
                     event.metadata["ttft_ms"] = ttft_ms
                 first = False
-            if event.event == "done" and WRITE_TOOLS and x_user_id:   # kèm các yêu cầu chờ xác nhận để giao diện hiện nút
-                event.data["pending_actions"] = [a.public() for a in _pending.list_for(x_user_id, session.id)]
+            if event.event == "done" and WRITE_TOOLS:
+                event.data["pending_actions"] = [a.public() for a in _pending.list_for(user_id, session.id)]
             yield event.to_sse()
 
     return StreamingResponse(
@@ -176,27 +200,30 @@ def chat_stream(
 # Human-in-the-loop: xác nhận / từ chối hành động ghi
 # -------------------------------------------------
 @app.get("/pending")
-def pending(x_user_id: str | None = Header(default=None), x_api_key: str | None = Header(default=None)):
-    _check_key(x_api_key)
-    if not x_user_id:
-        raise HTTPException(401, "Cần X-User-Id")
-    return {"pending_actions": [a.public() for a in _pending.list_for(x_user_id)]}
+def pending(principal: Principal = Depends(require_permissions(
+    Permission.PENDING_READ_SELF, principal_dependency=current_principal
+))):
+    return {"pending_actions": [a.public() for a in _pending.list_for(principal.user_id)]}
 
 
-@app.post("/confirm", dependencies=[Depends(rate_limit)])
-def confirm(req: ConfirmRequest, x_user_id: str | None = Header(default=None), x_api_key: str | None = Header(default=None)):
-    _check_key(x_api_key)
+@app.post("/confirm")
+def confirm(
+    req: ConfirmRequest,
+    principal: Principal = Depends(require_permissions(
+        Permission.PENDING_CONFIRM_SELF, principal_dependency=current_principal
+    )),
+):
+    user_id = principal.user_id
     if not WRITE_TOOLS:
         raise HTTPException(404, "Tính năng hành động ghi đang tắt")
-    if not x_user_id:
-        raise HTTPException(401, "Cần X-User-Id")
-    action = _pending.take(req.action_id, x_user_id)   # dùng được đúng một lần; sai chủ hoặc hết hạn => None
+    action = _pending.take(req.action_id, user_id)
     if action is None:
         raise HTTPException(404, "Không có yêu cầu này, hoặc đã hết hạn / đã xử lý")
     if not req.approve:
         return {"status": "rejected", "action_id": action.id}
     eng = engine()
-    ctx = ToolContext(evidence=EvidenceStore(), settings=settings, today=date.today(), user_id=x_user_id, confirm=lambda *_: True)
+    ctx = ToolContext(evidence=EvidenceStore(), settings=settings, today=date.today(), user_id=user_id,
+                      confirm=lambda *_: True, principal=principal)
     res = eng.registry.execute(ToolCall(f"confirm_{action.id}", action.tool, action.args), ctx)
     return {"status": "executed" if res.ok else "failed", "action_id": action.id, "result": res.content}
 

@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ..agent.guardrails import escape_doc_text, looks_like_injection
+from ..authorization import Permission
 from .base import Tool, ToolContext, ToolRegistry, ToolResult
 
 _WEEKDAYS = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ nhật"]
@@ -42,7 +43,7 @@ def make_search_tool(pipeline) -> Tool:
             "year": {"type": "integer", "description": "Chỉ tìm tài liệu của năm này (tùy chọn), vd 2025"},
             "doc_type": {"type": "string", "description": "Loại tài liệu (tùy chọn): 'quy chế', 'học phí', 'nội quy'"},
         }, "required": ["query"]},
-        func=run, tags=("docs",))
+        func=run, tags=("docs",), required_permission=Permission.DOCUMENTS_SEARCH)
 
 
 # ------------------------------------------------------------------ calculate
@@ -82,7 +83,7 @@ def make_calculator() -> Tool:
     return Tool("calculate", "Tính biểu thức số học chính xác (cộng, trừ, nhân, chia, lũy thừa). "
                 "LUÔN dùng công cụ này cho mọi phép tính thay vì tính nhẩm. Ví dụ: 16 * 520000",
                 {"type": "object", "properties": {"expression": {"type": "string", "description": "Biểu thức, vd '16 * 520000'"}},
-                 "required": ["expression"]}, run, tags=("calc",))
+                 "required": ["expression"]}, run, tags=("calc",), required_permission=Permission.CALCULATE)
 
 
 # ------------------------------------------------------------------ date_math
@@ -121,7 +122,7 @@ def make_date_tool() -> Tool:
                     "date": {"type": "string", "description": "YYYY-MM-DD hoặc DD/MM/YYYY"},
                     "days": {"type": "integer", "description": "Số ngày cộng (âm = lùi). Cho add_days"},
                     "other_date": {"type": "string", "description": "Ngày thứ hai. Cho days_between"}},
-                 "required": ["operation", "date"]}, run, tags=("calc",))
+                 "required": ["operation", "date"]}, run, tags=("calc",), required_permission=Permission.DATE_MATH)
 
 
 # ------------------------------------------------------------------ get_student_record (dữ liệu cá nhân + guardrail)
@@ -144,7 +145,7 @@ def make_student_tool(repo) -> Tool:
                 "số tín chỉ đăng ký, lịch sử bảo lưu). Không cần/không thể truyền mã sinh viên.",
                 {"type": "object", "properties": {"fields": {"type": "array", "items": {"type": "string"},
                  "description": "Chỉ lấy các trường này (tùy chọn): major, gpa_semester, conduct_score, discipline, failed_courses, credits_registered, current_semester, leave_history, total_leave_semesters"}}},
-                run, tags=("data",))
+                run, tags=("data",), required_permission=Permission.STUDENT_RECORD_READ_SELF)
 
 
 
@@ -160,7 +161,8 @@ def make_leave_request_tool(trace_dir: str) -> Tool:
     return Tool("submit_leave_request", "Tạo đơn xin bảo lưu (HÀNH ĐỘNG GHI, cần người dùng xác nhận). Chỉ gọi khi người dùng yêu cầu rõ ràng.",
                 {"type": "object", "properties": {"semester": {"type": "string", "description": "Học kỳ xin bảo lưu, vd 'HK2 2026-2027'"},
                  "reason": {"type": "string"}}, "required": ["semester", "reason"]},
-                run, tags=("write",), read_only=False, requires_confirmation=True)
+                run, tags=("write",), read_only=False, requires_confirmation=True,
+                required_permission=Permission.LEAVE_REQUEST_CREATE_SELF)
 
 
 def build_registry(settings, pipeline) -> ToolRegistry:

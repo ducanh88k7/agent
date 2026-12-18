@@ -1,7 +1,4 @@
-"""Giới hạn số request vào API theo từng người gọi (token bucket). Bật bằng API_RATE_LIMIT_PER_MIN (0 = tắt).
-
-Khoá người gọi: X-Api-Key > X-User-Id > IP. Sau reverse proxy (Caddy/Nginx) đặt TRUST_PROXY=1 để lấy IP thật từ X-Forwarded-For.
-"""
+"""Process-local token bucket; pre-auth keys use only the direct socket peer IP."""
 from __future__ import annotations
 
 import os
@@ -41,11 +38,4 @@ class RateLimiter:
 
 
 def client_key(request) -> str:
-    h = request.headers
-    if h.get("x-api-key"):
-        return "key:" + h["x-api-key"]
-    if h.get("x-user-id"):
-        return "user:" + h["x-user-id"]
-    if os.getenv("TRUST_PROXY") == "1" and h.get("x-forwarded-for"):
-        return "ip:" + h["x-forwarded-for"].split(",")[0].strip()
     return "ip:" + (request.client.host if request.client else "unknown")
